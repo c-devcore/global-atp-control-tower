@@ -1,4 +1,6 @@
+using GlobalAtp.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
 using Scalar.AspNetCore;
 
@@ -13,6 +15,9 @@ var redisConn = builder.Configuration.GetConnectionString("Redis")
 var rabbitConn = builder.Configuration.GetConnectionString("RabbitMq")
     ?? throw new InvalidOperationException("RabbitMq connection string is missing.");
 
+builder.Services.AddDbContext<AtpDbContext>(options =>
+    options.UseNpgsql(postgresConn));
+
 builder.Services.AddSingleton<IConnection>(_ =>
 {
     var factory = new ConnectionFactory { Uri = new Uri(rabbitConn) };
@@ -25,6 +30,8 @@ builder.Services.AddHealthChecks()
     .AddRabbitMQ(name: "rabbitmq", tags: ["ready"]);
 
 var app = builder.Build();
+
+await DatabaseInitializer.InitializeAndSeedAsync(app.Services);
 
 if (app.Environment.IsDevelopment())
 {
@@ -52,3 +59,4 @@ app.MapGet("/", () => Results.Ok(new
 app.Run();
 
 public partial class Program;
+
