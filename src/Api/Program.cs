@@ -1,0 +1,54 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using RabbitMQ.Client;
+using Scalar.AspNetCore;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddOpenApi();
+
+var postgresConn = builder.Configuration.GetConnectionString("Postgres")
+    ?? throw new InvalidOperationException("Postgres connection string is missing.");
+var redisConn = builder.Configuration.GetConnectionString("Redis")
+    ?? throw new InvalidOperationException("Redis connection string is missing.");
+var rabbitConn = builder.Configuration.GetConnectionString("RabbitMq")
+    ?? throw new InvalidOperationException("RabbitMq connection string is missing.");
+
+builder.Services.AddSingleton<IConnection>(_ =>
+{
+    var factory = new ConnectionFactory { Uri = new Uri(rabbitConn) };
+    return factory.CreateConnectionAsync().GetAwaiter().GetResult();
+});
+
+builder.Services.AddHealthChecks()
+    .AddNpgSql(postgresConn, name: "postgresql", tags: ["ready"])
+    .AddRedis(redisConn, name: "redis", tags: ["ready"])
+    .AddRabbitMQ(name: "rabbitmq", tags: ["ready"]);
+
+var app = builder.Build();
+
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+    app.MapScalarApiReference();
+}
+
+app.MapHealthChecks("/health/live", new HealthCheckOptions
+{
+    Predicate = _ => false
+});
+
+app.MapHealthChecks("/health/ready", new HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("ready")
+});
+
+app.MapGet("/", () => Results.Ok(new
+{
+    Service = "Global ATP & Material Availability Control Tower",
+    Status = "Operational",
+    Docs = "/scalar/v1"
+}));
+
+app.Run();
+
+public partial class Program;
