@@ -10,6 +10,6 @@
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.2" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.3" />
     <PackageVersion Include="Scalar.AspNetCore" Version="2.0.14" />
+    <PackageVersion Include="StackExchange.Redis" Version="2.8.24" />
   </ItemGroup>
 </Project>
-

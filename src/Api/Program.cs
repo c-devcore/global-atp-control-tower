@@ -1,10 +1,19 @@
+using System.Text.Json.Serialization;
+using GlobalAtp.Api.Features.Atp;
+using GlobalAtp.Api.Infrastructure.Caching;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
 using Scalar.AspNetCore;
+using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
+});
 
 builder.Services.AddOpenApi();
 
@@ -18,11 +27,17 @@ var rabbitConn = builder.Configuration.GetConnectionString("RabbitMq")
 builder.Services.AddDbContext<AtpDbContext>(options =>
     options.UseNpgsql(postgresConn));
 
+builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
+    ConnectionMultiplexer.Connect(redisConn));
+builder.Services.AddScoped<IAtpCacheService, RedisAtpCacheService>();
+
 builder.Services.AddSingleton<IConnection>(_ =>
 {
     var factory = new ConnectionFactory { Uri = new Uri(rabbitConn) };
     return factory.CreateConnectionAsync().GetAwaiter().GetResult();
 });
+
+builder.Services.AddScoped<GetGlobalAtp.Handler>();
 
 builder.Services.AddHealthChecks()
     .AddNpgSql(postgresConn, name: "postgresql", tags: ["ready"])
@@ -56,7 +71,8 @@ app.MapGet("/", () => Results.Ok(new
     Docs = "/scalar/v1"
 }));
 
+app.MapAtpEndpoints();
+
 app.Run();
 
 public partial class Program;
-
