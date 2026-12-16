@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
 using GlobalAtp.Api.Features.Atp;
+using GlobalAtp.Api.Features.Reservations;
 using GlobalAtp.Api.Infrastructure.Caching;
+using GlobalAtp.Api.Infrastructure.Locking;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
@@ -29,6 +31,7 @@ builder.Services.AddDbContext<AtpDbContext>(options =>
 
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
     ConnectionMultiplexer.Connect(redisConn));
+builder.Services.AddSingleton<IDistributedLockService, RedisDistributedLockService>();
 builder.Services.AddScoped<IAtpCacheService, RedisAtpCacheService>();
 
 builder.Services.AddSingleton<IConnection>(_ =>
@@ -38,6 +41,7 @@ builder.Services.AddSingleton<IConnection>(_ =>
 });
 
 builder.Services.AddScoped<GetGlobalAtp.Handler>();
+builder.Services.AddScoped<ReserveStock.Handler>();
 
 builder.Services.AddHealthChecks()
     .AddNpgSql(postgresConn, name: "postgresql", tags: ["ready"])
@@ -72,6 +76,7 @@ app.MapGet("/", () => Results.Ok(new
 }));
 
 app.MapAtpEndpoints();
+app.MapReservationEndpoints();
 
 app.Run();
 
