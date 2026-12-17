@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using GlobalAtp.Api.Features.Allocation;
 using GlobalAtp.Api.Features.Atp;
 using GlobalAtp.Api.Features.Reservations;
 using GlobalAtp.Api.Infrastructure.Caching;
@@ -42,6 +43,7 @@ builder.Services.AddSingleton<IConnection>(_ =>
 
 builder.Services.AddScoped<GetGlobalAtp.Handler>();
 builder.Services.AddScoped<ReserveStock.Handler>();
+builder.Services.AddScoped<AllocateOrder.Handler>();
 
 builder.Services.AddHealthChecks()
     .AddNpgSql(postgresConn, name: "postgresql", tags: ["ready"])
@@ -77,6 +79,7 @@ app.MapGet("/", () => Results.Ok(new
 
 app.MapAtpEndpoints();
 app.MapReservationEndpoints();
+app.MapAllocationEndpoints();
 
 app.Run();
 

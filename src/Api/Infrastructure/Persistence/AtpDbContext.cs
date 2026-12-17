@@ -9,6 +9,7 @@ public sealed class AtpDbContext(DbContextOptions<AtpDbContext> options) : DbCon
     public DbSet<ChannelAllocation> ChannelAllocations => Set<ChannelAllocation>();
     public DbSet<InboundShipment> InboundShipments => Set<InboundShipment>();
     public DbSet<StockReservation> StockReservations => Set<StockReservation>();
+    public DbSet<MarginAuditLog> MarginAuditLogs => Set<MarginAuditLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -80,6 +81,22 @@ public sealed class AtpDbContext(DbContextOptions<AtpDbContext> options) : DbCon
             builder.Property(x => x.EstimatedMarginUsd).HasPrecision(18, 2);
             builder.HasIndex(x => new { x.TenantId, x.OrderReference }).IsUnique();
         });
+
+        modelBuilder.Entity<MarginAuditLog>(builder =>
+        {
+            builder.ToTable("margin_audit_logs");
+            builder.HasKey(x => x.Id);
+            builder.Property(x => x.TenantId).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.OrderReference).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.Sku).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.DestinationRegion).HasConversion<string>().HasMaxLength(16);
+            builder.Property(x => x.Channel).HasConversion<string>().HasMaxLength(32);
+            builder.Property(x => x.Outcome).HasConversion<string>().HasMaxLength(32);
+            builder.Property(x => x.GrossMarginBeforeShippingUsd).HasPrecision(18, 2);
+            builder.Property(x => x.EstimatedShippingCostUsd).HasPrecision(18, 2);
+            builder.Property(x => x.NetMarginPercent).HasPrecision(5, 2);
+            builder.Property(x => x.MarginSavedUsd).HasPrecision(18, 2);
+            builder.Property(x => x.Rationale).HasMaxLength(1000);
+        });
     }
 }
-
