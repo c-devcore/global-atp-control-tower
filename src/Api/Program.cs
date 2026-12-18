@@ -1,10 +1,12 @@
 using System.Text.Json.Serialization;
 using GlobalAtp.Api.Features.Allocation;
 using GlobalAtp.Api.Features.Atp;
+using GlobalAtp.Api.Features.Disruptions;
 using GlobalAtp.Api.Features.Reservations;
 using GlobalAtp.Api.Infrastructure.Caching;
 using GlobalAtp.Api.Infrastructure.Locking;
 using GlobalAtp.Api.Infrastructure.Persistence;
+using MassTransit;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
@@ -39,6 +41,32 @@ builder.Services.AddSingleton<IConnection>(_ =>
 {
     var factory = new ConnectionFactory { Uri = new Uri(rabbitConn) };
     return factory.CreateConnectionAsync().GetAwaiter().GetResult();
+});
+
+builder.Services.AddMassTransit(x =>
+{
+    x.SetKebabCaseEndpointNameFormatter();
+
+    x.AddSagaStateMachine<DisruptionSagaStateMachine, DisruptionSagaState>()
+        .EntityFrameworkRepository(r =>
+        {
+            r.ConcurrencyMode = ConcurrencyMode.Optimistic;
+            r.ExistingDbContext<AtpDbContext>();
+            r.UsePostgres();
+        });
+
+    x.AddEntityFrameworkOutbox<AtpDbContext>(o =>
+    {
+        o.UsePostgres();
+        o.UseBusOutbox();
+    });
+
+    x.UsingRabbitMq((context, cfg) =>
+    {
+        cfg.Host(new Uri(rabbitConn));
+        cfg.UseMessageRetry(r => r.Exponential(3, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(200)));
+        cfg.ConfigureEndpoints(context);
+    });
 });
 
 builder.Services.AddScoped<GetGlobalAtp.Handler>();
@@ -80,6 +108,7 @@ app.MapGet("/", () => Results.Ok(new
 app.MapAtpEndpoints();
 app.MapReservationEndpoints();
 app.MapAllocationEndpoints();
+app.MapDisruptionEndpoints();
 
 app.Run();
 

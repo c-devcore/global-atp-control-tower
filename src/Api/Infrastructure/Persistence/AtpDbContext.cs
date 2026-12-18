@@ -1,4 +1,6 @@
 using GlobalAtp.Api.Domain;
+using GlobalAtp.Api.Features.Disruptions;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 
 namespace GlobalAtp.Api.Infrastructure.Persistence;
@@ -10,6 +12,7 @@ public sealed class AtpDbContext(DbContextOptions<AtpDbContext> options) : DbCon
     public DbSet<InboundShipment> InboundShipments => Set<InboundShipment>();
     public DbSet<StockReservation> StockReservations => Set<StockReservation>();
     public DbSet<MarginAuditLog> MarginAuditLogs => Set<MarginAuditLog>();
+    public DbSet<DisruptionSagaState> DisruptionSagas => Set<DisruptionSagaState>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -98,5 +101,23 @@ public sealed class AtpDbContext(DbContextOptions<AtpDbContext> options) : DbCon
             builder.Property(x => x.MarginSavedUsd).HasPrecision(18, 2);
             builder.Property(x => x.Rationale).HasMaxLength(1000);
         });
+
+        modelBuilder.Entity<DisruptionSagaState>(builder =>
+        {
+            builder.ToTable("disruption_sagas");
+            builder.HasKey(x => x.CorrelationId);
+            builder.Property(x => x.CurrentState).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.TenantId).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.AsnNumber).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.Sku).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.Reason).HasMaxLength(500);
+            builder.Property(x => x.RevenueAtRiskUsd).HasPrecision(18, 2);
+            builder.Property(x => x.MitigationSummary).HasMaxLength(1000);
+        });
+
+        // MassTransit EF Core Transactional Outbox & Inbox tables
+        modelBuilder.AddInboxStateEntity();
+        modelBuilder.AddOutboxMessageEntity();
+        modelBuilder.AddOutboxStateEntity();
     }
 }
