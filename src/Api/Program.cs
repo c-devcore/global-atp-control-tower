@@ -13,6 +13,10 @@ using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
 using Scalar.AspNetCore;
 using StackExchange.Redis;
+using GlobalAtp.Api.Infrastructure.Observability;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,6 +26,22 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 });
 
 builder.Services.AddOpenApi();
+
+builder.Services.AddOpenTelemetry()
+    .ConfigureResource(resource => resource
+        .AddService(ControlTowerTelemetry.ServiceName, serviceVersion: ControlTowerTelemetry.ServiceVersion))
+    .WithTracing(tracing => tracing
+        .AddAspNetCoreInstrumentation()
+        .AddHttpClientInstrumentation()
+        .AddSource(ControlTowerTelemetry.ServiceName)
+        .AddSource("MassTransit")
+        .AddOtlpExporter())
+    .WithMetrics(metrics => metrics
+        .AddAspNetCoreInstrumentation()
+        .AddHttpClientInstrumentation()
+        .AddMeter(ControlTowerTelemetry.ServiceName)
+        .AddMeter("MassTransit")
+        .AddOtlpExporter());
 
 var postgresConn = builder.Configuration.GetConnectionString("Postgres")
     ?? throw new InvalidOperationException("Postgres connection string is missing.");
@@ -111,6 +131,9 @@ app.MapReservationEndpoints();
 app.MapAllocationEndpoints();
 app.MapDisruptionEndpoints();
 app.MapSimulationEndpoints();
+app.MapGet("/api/observability/kpis", () => Results.Ok(ControlTowerTelemetry.GetExecutiveKpiSnapshot()))
+    .WithName("GetExecutiveKpiSnapshot")
+    .WithTags("Observability");
 
 app.Run();
 

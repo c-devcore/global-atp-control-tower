@@ -3,6 +3,7 @@ using GlobalAtp.Api.Domain;
 using GlobalAtp.Api.Infrastructure.Caching;
 using GlobalAtp.Api.Infrastructure.Idempotency;
 using GlobalAtp.Api.Infrastructure.Locking;
+using GlobalAtp.Api.Infrastructure.Observability;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -120,6 +121,7 @@ public static class AllocateOrder
             if (!evaluation.IsApproved)
             {
                 await db.SaveChangesAsync(ct);
+                ControlTowerTelemetry.RecordMarginBlocked(normalizedSku, evaluation.MarginSavedUsd);
 
                 var blocked = new MarginGuardrailBlockedResponse(
                     Code: "Allocation.MarginGuardrailBlocked",
@@ -172,6 +174,7 @@ public static class AllocateOrder
 
             await db.SaveChangesAsync(ct);
             await cache.InvalidateSkuAsync(tenantId, normalizedSku, ct);
+            ControlTowerTelemetry.RecordOrderAllocated(normalizedSku, evaluation.Outcome.ToString());
 
             return (new AllocateOrderResponse(
                 OrderReference: normalizedOrderRef,

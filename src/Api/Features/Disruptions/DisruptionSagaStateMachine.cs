@@ -3,6 +3,7 @@ using GlobalAtp.Api.Infrastructure.Caching;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using GlobalAtp.Api.Infrastructure.Observability;
 
 namespace GlobalAtp.Api.Features.Disruptions;
 
@@ -135,6 +136,7 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
         }
 
         await db.SaveChangesAsync(context.CancellationToken);
+        ControlTowerTelemetry.RecordDisruptionMitigated(primaryPosition.Sku, reallocatedCount, breachedCount);
         await cache.InvalidateSkuAsync(primaryPosition.TenantId, primaryPosition.Sku, context.CancellationToken);
 
         context.Saga.Sku = primaryPosition.Sku;

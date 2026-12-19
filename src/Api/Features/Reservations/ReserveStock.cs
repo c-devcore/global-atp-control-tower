@@ -6,6 +6,7 @@ using GlobalAtp.Api.Infrastructure.Locking;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using GlobalAtp.Api.Infrastructure.Observability;
 
 namespace GlobalAtp.Api.Features.Reservations;
 
@@ -122,6 +123,12 @@ public static class ReserveStock
             try
             {
                 await db.SaveChangesAsync(ct);
+                ControlTowerTelemetry.RecordReservationCreated(
+                    normalizedSku,
+                    request.Region.ToString(),
+                    request.Channel.ToString(),
+                    request.Quantity);
+
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -131,6 +138,12 @@ public static class ReserveStock
 
             // Invalidate Redis ATP read cache immediately
             await cache.InvalidateSkuAsync(tenantId, normalizedSku, ct);
+
+            ControlTowerTelemetry.RecordReservationCreated(
+                normalizedSku,
+                request.Region.ToString(),
+                request.Channel.ToString(),
+                request.Quantity);
 
             var remainingAtp = position.CalculateChannelAtp(request.Channel, request.RequestedDeliveryDate, today);
 

@@ -4,6 +4,7 @@ using GlobalAtp.Api.Infrastructure.Caching;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using GlobalAtp.Api.Infrastructure.Observability;
 
 namespace GlobalAtp.Api.Features.Atp;
 
@@ -51,8 +52,11 @@ public static class GetGlobalAtp
             var cached = await cache.GetAsync<GlobalAtpResponse>(cacheKey, ct);
             if (cached is not null)
             {
+                ControlTowerTelemetry.RecordCacheHit(normalizedSku);
                 return cached with { CacheHit = true };
             }
+
+            ControlTowerTelemetry.RecordCacheMiss(normalizedSku); 
 
             var query = db.InventoryPositions
                 .AsNoTracking()
