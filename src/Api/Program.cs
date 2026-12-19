@@ -3,6 +3,7 @@ using GlobalAtp.Api.Features.Allocation;
 using GlobalAtp.Api.Features.Atp;
 using GlobalAtp.Api.Features.Disruptions;
 using GlobalAtp.Api.Features.Reservations;
+using GlobalAtp.Api.Features.Simulations;
 using GlobalAtp.Api.Infrastructure.Caching;
 using GlobalAtp.Api.Infrastructure.Locking;
 using GlobalAtp.Api.Infrastructure.Persistence;
@@ -109,6 +110,7 @@ app.MapAtpEndpoints();
 app.MapReservationEndpoints();
 app.MapAllocationEndpoints();
 app.MapDisruptionEndpoints();
+app.MapSimulationEndpoints();
 
 app.Run();
 

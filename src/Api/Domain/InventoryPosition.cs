@@ -33,7 +33,7 @@ public sealed class InventoryPosition
         RegionalLeadTimeDays = regionalLeadTimeDays;
         UnitRetailPriceUsd = unitRetailPriceUsd;
         UnitLandedCostUsd = unitLandedCostUsd;
-        UpdatedAtUtc = DateTimeOffset.UtcNow;
+        LastUpdatedUtc = DateTimeOffset.UtcNow;
     }
 
     public Guid Id { get; private set; }
@@ -52,14 +52,11 @@ public sealed class InventoryPosition
     public decimal UnitRetailPriceUsd { get; private set; }
     public decimal UnitLandedCostUsd { get; private set; }
     public decimal UnitGrossMarginUsd => UnitRetailPriceUsd - UnitLandedCostUsd;
-    public decimal GrossMarginPercentage => UnitRetailPriceUsd <= 0
-        ? 0m
-        : Math.Round((UnitGrossMarginUsd / UnitRetailPriceUsd) * 100m, 2);
+    public decimal GrossMarginPercentage =>
+        UnitRetailPriceUsd <= 0 ? 0 : Math.Round((UnitGrossMarginUsd / UnitRetailPriceUsd) * 100m, 2);
 
-    public DateTimeOffset UpdatedAtUtc { get; private set; }
-
-    // PostgreSQL system column mapped as optimistic concurrency token
     public uint RowVersion { get; private set; }
+    public DateTimeOffset LastUpdatedUtc { get; private set; }
 
     public IReadOnlyCollection<ChannelAllocation> ChannelAllocations => _channelAllocations.AsReadOnly();
     public IReadOnlyCollection<InboundShipment> InboundShipments => _inboundShipments.AsReadOnly();
@@ -67,55 +64,51 @@ public sealed class InventoryPosition
     public void AddChannelAllocation(ChannelAllocation allocation) => _channelAllocations.Add(allocation);
     public void AddInboundShipment(InboundShipment shipment) => _inboundShipments.Add(shipment);
 
-    /// <summary>
-    /// Core ATP Formula:
-    /// Net ATP = OnHand + ConfirmedInTransit (arriving within requested delivery window) - SoftReservations - HardReservations - SafetyStockBuffer
-    /// </summary>
-    public int CalculateNetAtp(DateOnly requestedDeliveryDate, DateOnly asOfDate)
+    public void OverrideSafetyStock(int newSafetyStockBuffer)
     {
-        var eligibleInTransit = _inboundShipments
-            .Where(s => s.Status is ShipmentStatus.ConfirmedInTransit or ShipmentStatus.Delayed)
-            .Where(s => s.EstimatedArrivalDate.AddDays(RegionalLeadTimeDays) <= requestedDeliveryDate)
-            .Sum(s => s.Quantity);
-
-        var rawAvailable = OnHandQuantity
-                           + eligibleInTransit
-                           - SoftReservedQuantity
-                           - HardReservedQuantity
-                           - SafetyStockBuffer;
-
-        return Math.Max(0, rawAvailable);
+        SafetyStockBuffer = Math.Max(0, newSafetyStockBuffer);
     }
 
-    /// <summary>
-    /// Calculates channel-specific ATP respecting ring-fenced pools so B2B cannot cannibalize DTC.
-    /// </summary>
+    public int GetEligibleInTransitQuantity(DateOnly requestedDeliveryDate, DateOnly asOfDate)
+    {
+        var latestArrivalCutoff = requestedDeliveryDate.AddDays(-RegionalLeadTimeDays);
+
+        return _inboundShipments
+            .Where(s => s.Status != ShipmentStatus.Cancelled
+                     && s.EstimatedArrivalDate >= asOfDate
+                     && s.EstimatedArrivalDate <= latestArrivalCutoff)
+            .Sum(s => s.Quantity);
+    }
+
+    public int CalculateNetAtp(DateOnly requestedDeliveryDate, DateOnly asOfDate)
+    {
+        var eligibleInTransit = GetEligibleInTransitQuantity(requestedDeliveryDate, asOfDate);
+        var rawNet = OnHandQuantity + eligibleInTransit - SoftReservedQuantity - HardReservedQuantity - SafetyStockBuffer;
+        return Math.Max(0, rawNet);
+    }
+
     public int CalculateChannelAtp(SalesChannel channel, DateOnly requestedDeliveryDate, DateOnly asOfDate)
     {
         var totalNetAtp = CalculateNetAtp(requestedDeliveryDate, asOfDate);
         if (totalNetAtp == 0)
             return 0;
 
-        var targetAllocation = _channelAllocations.FirstOrDefault(a => a.Channel == channel);
-        if (targetAllocation is null)
-            return totalNetAtp;
+        var rule = _channelAllocations.FirstOrDefault(a => a.Channel == channel);
+        if (rule is null)
+            return 0;
 
-        // Remaining ceiling for this channel
-        var channelRemainingCap = Math.Max(0, targetAllocation.RingFencedQuantity - targetAllocation.CommittedQuantity);
-
-        // Quantity locked exclusively for OTHER channels
-        var lockedForOtherChannels = _channelAllocations
-            .Where(a => a.Channel != channel)
-            .Sum(a => Math.Max(0, a.RingFencedQuantity - a.CommittedQuantity));
-
-        var accessibleFromPool = Math.Max(0, totalNetAtp - lockedForOtherChannels);
-        return Math.Min(channelRemainingCap, accessibleFromPool);
+        return (int)Math.Floor(totalNetAtp * (rule.AllocationPercentage / 100.0m));
     }
 
-    public Result Reserve(SalesChannel channel, int quantity, ReservationType type, DateOnly requestedDeliveryDate, DateOnly asOfDate)
+    public Result Reserve(
+        SalesChannel channel,
+        int quantity,
+        ReservationType type,
+        DateOnly requestedDeliveryDate,
+        DateOnly asOfDate)
     {
         if (quantity <= 0)
-            return Result.Failure(new Error("Reservation.InvalidQuantity", "Reservation quantity must be greater than zero."));
+            return Result.Failure(new Error("Reservation.InvalidQuantity", "Quantity must be greater than zero."));
 
         var channelAtp = CalculateChannelAtp(channel, requestedDeliveryDate, asOfDate);
         if (quantity > channelAtp)
@@ -130,11 +123,49 @@ public sealed class InventoryPosition
         else
             HardReservedQuantity += quantity;
 
-        var allocation = _channelAllocations.FirstOrDefault(a => a.Channel == channel);
-        allocation?.Commit(quantity);
-
-        UpdatedAtUtc = DateTimeOffset.UtcNow;
+        LastUpdatedUtc = DateTimeOffset.UtcNow;
         return Result.Success();
     }
-}
 
+    public InventoryPosition CloneForSimulation()
+    {
+        var clone = new InventoryPosition(
+            Id,
+            TenantId,
+            Sku,
+            ProductName,
+            Region,
+            DistributionCenterCode,
+            OnHandQuantity,
+            SafetyStockBuffer,
+            RegionalLeadTimeDays,
+            UnitRetailPriceUsd,
+            UnitLandedCostUsd)
+        {
+            SoftReservedQuantity = SoftReservedQuantity,
+            HardReservedQuantity = HardReservedQuantity
+        };
+
+        foreach (var alloc in _channelAllocations)
+            clone.AddChannelAllocation(alloc.Clone());
+
+        foreach (var shipment in _inboundShipments)
+        {
+            var shipmentClone = new InboundShipment(
+                shipment.Id,
+                shipment.InventoryPositionId,
+                shipment.AsnNumber,
+                shipment.SupplierFactoryCode,
+                shipment.TransportMode,
+                shipment.Quantity,
+                shipment.EstimatedArrivalDate);
+
+            if (shipment.Status == ShipmentStatus.Delayed)
+                shipmentClone.ApplyDelay(0, shipment.DelayReason ?? "Simulated delay");
+
+            clone.AddInboundShipment(shipmentClone);
+        }
+
+        return clone;
+    }
+}
