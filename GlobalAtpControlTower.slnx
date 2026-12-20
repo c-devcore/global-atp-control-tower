@@ -3,4 +3,7 @@
   <Folder Name="/src/Api/">
     <Project Path="src/Api/GlobalAtp.Api.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/GlobalAtp.IntegrationTests/GlobalAtp.IntegrationTests.csproj" />
+  </Folder>
 </Solution>
