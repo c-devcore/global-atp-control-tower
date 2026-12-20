@@ -125,6 +125,65 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.Equal(beforeGlobalAtp, afterGlobalAtp);
     }
 
+    [Fact]
+    public async Task InboundShipmentDelay_TriggersMassTransitSaga_AndAutonomouslyReallocatesOrder()
+    {
+        var deliveryDate = "2026-12-26";
+
+        // 1. Place a 900-unit EMEA DTC reservation relying on ASN-ID-9002
+        var reserveReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "SAGA-E2E-ORDER-01",
+                sku = "SHOE-VPR-001",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 900,
+                type = "Hard",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        reserveReq.Headers.Add("Idempotency-Key", "saga-e2e-key-01");
+        var reserveRes = await _client.SendAsync(reserveReq);
+        Assert.Equal(HttpStatusCode.Created, reserveRes.StatusCode);
+
+        // 2. Report a 10-day delay on ASN-ID-9002
+        var delayRes = await _client.PostAsJsonAsync("/api/shipments/ASN-ID-9002/delay", new
+        {
+            delayDays = 10,
+            reason = "Automated E2E Test Port Congestion"
+        });
+        Assert.Equal(HttpStatusCode.Accepted, delayRes.StatusCode);
+
+        var delayBody = await delayRes.Content.ReadFromJsonAsync<JsonElement>();
+        var correlationId = delayBody.GetProperty("correlationId").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(correlationId));
+
+        // 3. Poll Saga state until MassTransit/RabbitMQ processes the outbox event
+        JsonElement sagaState = default;
+        var resolved = false;
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            await Task.Delay(250);
+            var pollRes = await _client.GetAsync($"/api/disruptions/{correlationId}");
+            if (pollRes.StatusCode != HttpStatusCode.OK)
+                continue;
+
+            sagaState = await pollRes.Content.ReadFromJsonAsync<JsonElement>();
+            var state = sagaState.GetProperty("currentState").GetString();
+            if (state is "Resolved" or "Escalated")
+            {
+                resolved = true;
+                break;
+            }
+        }
+
+        Assert.True(resolved, "Disruption Saga did not reach a terminal state within 5 seconds.");
+        Assert.Equal("Resolved", sagaState.GetProperty("currentState").GetString());
+        Assert.True(sagaState.GetProperty("reallocatedOrdersCount").GetInt32() >= 1);
+    }
+
     private static int ExtractGlobalAtp(JsonElement atpRoot)
     {
         foreach (var prop in atpRoot.EnumerateObject())

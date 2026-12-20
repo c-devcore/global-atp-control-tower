@@ -39,10 +39,12 @@ public sealed class ControlTowerWebAppFactory : WebApplicationFactory<Program>, 
 
     public new async Task DisposeAsync()
     {
+        // Stop the ASP.NET Core host & MassTransit bus BEFORE tearing down Docker containers
+        await base.DisposeAsync();
+
         await Task.WhenAll(
             _postgres.DisposeAsync().AsTask(),
             _redis.DisposeAsync().AsTask(),
             _rabbitMq.DisposeAsync().AsTask());
-        await base.DisposeAsync();
     }
 }

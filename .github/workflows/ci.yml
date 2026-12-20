@@ -1,0 +1,37 @@
+mkdir -p .github/workflows && cat << 'EOF' > .github/workflows/ci.yml
+name: Build, Audit & E2E Integration Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-test-docker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore GlobalAtpControlTower.slnx
+
+      - name: Check for vulnerable NuGet packages
+        run: dotnet list GlobalAtpControlTower.slnx package --vulnerable --include-transitive
+
+      - name: Build solution (TreatWarningsAsErrors)
+        run: dotnet build GlobalAtpControlTower.slnx -c Release --no-restore
+
+      - name: Run Testcontainers E2E Integration Tests
+        run: dotnet test GlobalAtpControlTower.slnx -c Release --no-build --logger "console;verbosity=normal"
+
+      - name: Validate Production Docker Image Build
+        run: docker build -f src/Api/Dockerfile -t global-atp-control-tower:ci .
+EOF
