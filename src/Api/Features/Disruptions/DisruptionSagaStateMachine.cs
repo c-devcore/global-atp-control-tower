@@ -1,9 +1,10 @@
 using GlobalAtp.Api.Domain;
 using GlobalAtp.Api.Infrastructure.Caching;
+using GlobalAtp.Api.Infrastructure.Locking;
+using GlobalAtp.Api.Infrastructure.Observability;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using GlobalAtp.Api.Infrastructure.Observability;
 
 namespace GlobalAtp.Api.Features.Disruptions;
 
@@ -52,6 +53,7 @@ public sealed class DisruptionSagaStateMachine : MassTransitStateMachine<Disrupt
 public sealed partial class EvaluateDisruptionMitigationActivity(
     AtpDbContext db,
     IAtpCacheService cache,
+    IDistributedLockService lockService,
     ILogger<EvaluateDisruptionMitigationActivity> logger)
     : IStateMachineActivity<DisruptionSagaState, InboundShipmentDelayed>
 {
@@ -68,10 +70,13 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
         IBehavior<DisruptionSagaState, InboundShipmentDelayed> next)
     {
         var msg = context.Message;
-        var shipment = await db.InboundShipments
+
+        // 1. Lookup shipment first (read-only) to resolve the target SKU for locking
+        var shipmentLookup = await db.InboundShipments
+            .AsNoTracking()
             .FirstOrDefaultAsync(x => x.AsnNumber == msg.AsnNumber, context.CancellationToken);
 
-        if (shipment is null)
+        if (shipmentLookup is null)
         {
             LogAsnNotFound(msg.AsnNumber, msg.CorrelationId);
             context.Saga.Sku = "UNKNOWN";
@@ -81,18 +86,40 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
             return;
         }
 
-        shipment.ApplyDelay(msg.DelayDays, msg.Reason);
+        var positionMeta = await db.InventoryPositions
+            .AsNoTracking()
+            .Where(x => x.Id == shipmentLookup.InventoryPositionId)
+            .Select(x => new { x.TenantId, x.Sku })
+            .FirstAsync(context.CancellationToken);
 
-        var primaryPosition = await db.InventoryPositions
-            .Include(x => x.ChannelAllocations)
-            .Include(x => x.InboundShipments)
-            .FirstAsync(x => x.Id == shipment.InventoryPositionId, context.CancellationToken);
+        // 2. Acquire the SAME SKU-wide RedLock used by AllocateOrder and ReserveStock
+        var lockResource = $"lock:atp:global:{positionMeta.TenantId}:{positionMeta.Sku}";
+        await using var distributedLock = await lockService.TryAcquireAsync(
+            lockResource,
+            expiryTime: TimeSpan.FromSeconds(15),
+            waitTime: TimeSpan.FromSeconds(5),
+            retryTime: TimeSpan.FromMilliseconds(50),
+            context.CancellationToken);
+
+        if (distributedLock is null)
+        {
+            // Force MassTransit retry with backoff rather than proceeding with stale reads
+            throw new InvalidOperationException($"Contention timeout acquiring lock {lockResource} during disruption saga.");
+        }
+
+        // 3. Re-query tracked entities INSIDE the critical section to guarantee fresh RowVersion & ATP
+        var shipment = await db.InboundShipments
+            .FirstAsync(x => x.Id == shipmentLookup.Id, context.CancellationToken);
+
+        shipment.ApplyDelay(msg.DelayDays, msg.Reason);
 
         var allSkuPositions = await db.InventoryPositions
             .Include(x => x.ChannelAllocations)
             .Include(x => x.InboundShipments)
-            .Where(x => x.TenantId == primaryPosition.TenantId && x.Sku == primaryPosition.Sku)
+            .Where(x => x.TenantId == positionMeta.TenantId && x.Sku == positionMeta.Sku)
             .ToListAsync(context.CancellationToken);
+
+        var primaryPosition = allSkuPositions.First(x => x.Id == shipment.InventoryPositionId);
 
         var activeReservations = await db.StockReservations
             .Where(r => r.InventoryPositionId == primaryPosition.Id && r.Status == ReservationStatus.Active)
@@ -124,12 +151,15 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
 
                 if (reserveResult.IsSuccess)
                 {
+                    // Release phantom reservation from disrupted primary DC
+                    primaryPosition.ReleaseReservation(res.Type, res.Quantity);
                     res.ReallocateTo(alternateDc.Id, alternateDc.Region);
                     reallocatedCount++;
                     continue;
                 }
             }
 
+            primaryPosition.ReleaseReservation(res.Type, res.Quantity);
             res.MarkBreached();
             breachedCount++;
             revenueAtRisk += primaryPosition.UnitRetailPriceUsd * res.Quantity;
@@ -155,3 +185,4 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
         IBehavior<DisruptionSagaState, InboundShipmentDelayed> next)
         where TException : Exception => next.Faulted(context);
 }
+

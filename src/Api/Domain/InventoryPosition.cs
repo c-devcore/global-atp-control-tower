@@ -168,4 +168,17 @@ public sealed class InventoryPosition
 
         return clone;
     }
+ 
+    public void ReleaseReservation(ReservationType type, int quantity)
+    {
+        if (quantity <= 0) return;
+
+        if (type == ReservationType.Soft)
+            SoftReservedQuantity = Math.Max(0, SoftReservedQuantity - quantity);
+        else
+            HardReservedQuantity = Math.Max(0, HardReservedQuantity - quantity);
+
+        LastUpdatedUtc = DateTimeOffset.UtcNow;
+    }
+
 }

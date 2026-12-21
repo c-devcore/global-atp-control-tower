@@ -53,7 +53,7 @@ public static class ReserveStock
                     new Error("Reservation.InvalidQuantity", "Quantity must be at least 1 unit."));
             }
 
-            var lockResource = $"lock:atp:{tenantId}:{normalizedSku}:{request.Region}";
+            var lockResource = $"lock:atp:global:{tenantId}:{normalizedSku}";
             await using var distributedLock = await lockService.TryAcquireAsync(
                 lockResource,
                 expiryTime: TimeSpan.FromSeconds(10),

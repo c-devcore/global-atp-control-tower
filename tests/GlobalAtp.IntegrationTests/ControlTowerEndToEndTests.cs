@@ -197,4 +197,104 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
 
         throw new InvalidOperationException($"Global ATP numeric property not found in JSON: {atpRoot}");
     }
+
+    [Fact]
+    public async Task Chaos_ConcurrentDisruptionSagaAndCrossBorderAllocations_NeverOversellsOrCorruptsState()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(15))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        // 1. Reserve 1,000 units in EMEA DTC (relies on ASN-ID-9002 arriving in 6 days)
+        var initialReserve = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "CHAOS-SAGA-VICTIM-01",
+                sku = "SHOE-VPR-001",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 1000,
+                type = "Hard",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        initialReserve.Headers.Add("Idempotency-Key", "chaos-victim-01");
+        var victimRes = await _client.SendAsync(initialReserve);
+        Assert.Equal(HttpStatusCode.Created, victimRes.StatusCode);
+
+        // 2. Snapshot total global DTC ATP before chaos
+        var beforeAtp = await _client.GetFromJsonAsync<JsonElement>(
+            $"/api/atp/SHOE-VPR-001?channel=DTC&deliveryDate={deliveryDate}");
+        var startingGlobalDtcAtp = beforeAtp.GetProperty("globalSellableAtp").GetInt32();
+
+        // 3. Fire Shipment Delay (triggers async Saga) AT THE EXACT SAME TIME as 20 concurrent NA allocations
+        var delayTask = _client.PostAsJsonAsync("/api/shipments/ASN-ID-9002/delay", new
+        {
+            delayDays = 20,
+            reason = "Chaos Test Typhoon"
+        });
+
+        var allocationTasks = Enumerable.Range(1, 20).Select(i =>
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/orders/allocate")
+            {
+                Content = JsonContent.Create(new
+                {
+                    orderReference = $"CHAOS-ALLOC-{i:D2}",
+                    sku = "SHOE-VPR-001",
+                    destinationRegion = "NA",
+                    channel = "DTC",
+                    quantity = 100,
+                    requestedDeliveryDate = deliveryDate,
+                    allowCrossBorderSplit = false
+                })
+            };
+            req.Headers.Add("Idempotency-Key", $"chaos-alloc-key-{i:D2}");
+            return _client.SendAsync(req);
+        }).ToList();
+
+        var delayResponse = await delayTask;
+        var allocResponses = await Task.WhenAll(allocationTasks);
+
+        Assert.Equal(HttpStatusCode.Accepted, delayResponse.StatusCode);
+        var correlationId = (await delayResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("correlationId").GetString();
+
+        // 4. Wait for Saga to reach terminal state (must not fault/hang due to RowVersion conflict)
+        JsonElement sagaState = default;
+        var reachedTerminal = false;
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            await Task.Delay(250);
+            var poll = await _client.GetAsync($"/api/disruptions/{correlationId}");
+            if (poll.StatusCode != HttpStatusCode.OK) continue;
+
+            sagaState = await poll.Content.ReadFromJsonAsync<JsonElement>();
+            var state = sagaState.GetProperty("currentState").GetString();
+            if (state is "Resolved" or "Escalated")
+            {
+                reachedTerminal = true;
+                break;
+            }
+        }
+
+        Assert.True(reachedTerminal, "Saga faulted or deadlocked under concurrent allocation load!");
+
+        // 5. Verify EMEA hardReservedQuantity was properly released (must be 0, not stuck at 1000)
+        var afterAtp = await _client.GetFromJsonAsync<JsonElement>(
+            $"/api/atp/SHOE-VPR-001?channel=DTC&deliveryDate={deliveryDate}");
+
+        var emeaAfter = afterAtp.GetProperty("regions").EnumerateArray()
+            .First(r => r.GetProperty("region").GetString() == "EMEA");
+
+        Assert.Equal(0, emeaAfter.GetProperty("hardReservedQuantity").GetInt32());
+
+        // 6. Verify conservation of inventory: total allocated + remaining ATP cannot exceed starting ATP
+        var successfulAllocUnits = allocResponses.Count(r => r.StatusCode == HttpStatusCode.OK) * 100;
+        var endingGlobalDtcAtp = afterAtp.GetProperty("globalSellableAtp").GetInt32();
+
+        Assert.True(successfulAllocUnits + endingGlobalDtcAtp <= startingGlobalDtcAtp,
+            $"Split-brain oversell! Allocated {successfulAllocUnits} + remaining {endingGlobalDtcAtp} > starting {startingGlobalDtcAtp}");
+    }
+
 }
