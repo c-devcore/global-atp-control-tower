@@ -52,9 +52,16 @@ var rabbitConn = builder.Configuration.GetConnectionString("RabbitMq")
 
 builder.Services.AddDbContext<AtpDbContext>(options =>
     options.UseNpgsql(postgresConn));
-
+ 
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
-    ConnectionMultiplexer.Connect(redisConn));
+{
+    var options = ConfigurationOptions.Parse(redisConn);
+    options.AbortOnConnectFail = false;
+    options.ConnectTimeout = 10000;
+    options.SyncTimeout = 5000;
+    return ConnectionMultiplexer.Connect(options);
+});
+
 builder.Services.AddSingleton<IDistributedLockService, RedisDistributedLockService>();
 builder.Services.AddScoped<IAtpCacheService, RedisAtpCacheService>();
 

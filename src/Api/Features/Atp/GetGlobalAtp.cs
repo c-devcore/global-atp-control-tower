@@ -1,15 +1,19 @@
+using System.Collections.Concurrent;
 using GlobalAtp.Api.Common;
 using GlobalAtp.Api.Domain;
 using GlobalAtp.Api.Infrastructure.Caching;
+using GlobalAtp.Api.Infrastructure.Observability;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using GlobalAtp.Api.Infrastructure.Observability;
 
 namespace GlobalAtp.Api.Features.Atp;
 
 public static class GetGlobalAtp
 {
+    // Single-flight coalescing registry to collapse concurrent identical cache misses into 1 DB query
+    private static readonly ConcurrentDictionary<string, Lazy<Task<Result<GlobalAtpResponse>>>> InFlightQueries = new();
+
     public sealed record RegionalAtpBreakdown(
         string Region,
         string DistributionCenterCode,
@@ -34,7 +38,7 @@ public static class GetGlobalAtp
         bool CacheHit,
         IReadOnlyList<RegionalAtpBreakdown> Regions);
 
-    public sealed class Handler(AtpDbContext db, IAtpCacheService cache)
+    public sealed class Handler(IServiceScopeFactory scopeFactory, IAtpCacheService cache)
     {
         public async Task<Result<GlobalAtpResponse>> HandleAsync(
             string tenantId,
@@ -49,17 +53,51 @@ public static class GetGlobalAtp
             var version = await cache.GetSkuVersionAsync(tenantId, normalizedSku, ct);
             var cacheKey = cache.BuildAtpKey(tenantId, normalizedSku, regionKey, channel.ToString(), requestedDeliveryDate, version);
 
-            var cached = await cache.GetAsync<GlobalAtpResponse>(cacheKey, ct);
-            if (cached is not null)
+            if (version > 0)
             {
-                ControlTowerTelemetry.RecordCacheHit(normalizedSku);
-                return cached with { CacheHit = true };
+                var cached = await cache.GetAsync<GlobalAtpResponse>(cacheKey, ct);
+                if (cached is not null)
+                {
+                    ControlTowerTelemetry.RecordCacheHit(normalizedSku);
+                    return cached with { CacheHit = true };
+                }
             }
 
-            ControlTowerTelemetry.RecordCacheMiss(normalizedSku); 
+            // Coalesce concurrent cache misses for the exact same versioned key into a single DB round-trip
+            var lazyFetch = InFlightQueries.GetOrAdd(
+                cacheKey,
+                _ => new Lazy<Task<Result<GlobalAtpResponse>>>(
+                    () => FetchAndCacheAsync(tenantId, normalizedSku, regionFilter, channel, requestedDeliveryDate, version, cacheKey, CancellationToken.None),
+                    LazyThreadSafetyMode.ExecutionAndPublication));
+
+            try
+            {
+                return await lazyFetch.Value.WaitAsync(ct);
+            }
+            finally
+            {
+                InFlightQueries.TryRemove(new KeyValuePair<string, Lazy<Task<Result<GlobalAtpResponse>>>>(cacheKey, lazyFetch));
+            }
+        }
+
+        private async Task<Result<GlobalAtpResponse>> FetchAndCacheAsync(
+            string tenantId,
+            string normalizedSku,
+            Region? regionFilter,
+            SalesChannel channel,
+            DateOnly requestedDeliveryDate,
+            long expectedVersion,
+            string cacheKey,
+            CancellationToken ct)
+        {
+            ControlTowerTelemetry.RecordCacheMiss(normalizedSku);
+
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AtpDbContext>();
 
             var query = db.InventoryPositions
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(x => x.ChannelAllocations)
                 .Include(x => x.InboundShipments)
                 .Where(x => x.TenantId == tenantId && x.Sku == normalizedSku);
@@ -119,7 +157,15 @@ public static class GetGlobalAtp
                 CacheHit: false,
                 Regions: breakdowns);
 
-            await cache.SetAsync(cacheKey, response, TimeSpan.FromSeconds(30), ct);
+            // Only populate cache if Redis is healthy (version > 0) and no write invalidated the SKU while querying DB
+            if (expectedVersion > 0)
+            {
+                var currentVersion = await cache.GetSkuVersionAsync(tenantId, normalizedSku, ct);
+                if (currentVersion == expectedVersion)
+                {
+                    await cache.SetAsync(cacheKey, response, TimeSpan.FromSeconds(30), ct);
+                }
+            }
 
             return response;
         }

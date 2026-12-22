@@ -297,4 +297,60 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
             $"Split-brain oversell! Allocated {successfulAllocUnits} + remaining {endingGlobalDtcAtp} > starting {startingGlobalDtcAtp}");
     }
 
+    [Fact]
+    public async Task Chaos_CacheStampedeAndReadAfterWrite_CoalescesQueriesAndNeverServesStaleData()
+    {
+        // Use a unique delivery date so the Redis cache key starts completely cold
+        var coldDeliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(42))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var kpisBefore = await _client.GetFromJsonAsync<JsonElement>("/api/observability/kpis");
+        var missesBefore = kpisBefore.GetProperty("kpis").GetProperty("atpCacheMisses").GetInt64();
+
+        // 1. Fire 100 simultaneous cold read requests (Thundering Herd)
+        var stampedeTasks = Enumerable.Range(1, 100)
+            .Select(_ => _client.GetFromJsonAsync<JsonElement>(
+                $"/api/atp/SHOE-VPR-001?channel=DTC&deliveryDate={coldDeliveryDate}"))
+            .ToList();
+
+        var stampedeResults = await Task.WhenAll(stampedeTasks);
+
+        var kpisAfterStampede = await _client.GetFromJsonAsync<JsonElement>("/api/observability/kpis");
+        var missesAfterStampede = kpisAfterStampede.GetProperty("kpis").GetProperty("atpCacheMisses").GetInt64();
+
+        // Single-flight coalescing must collapse 100 concurrent cold requests into 1 DB query
+        var actualDbQueries = missesAfterStampede - missesBefore;
+        Assert.True(actualDbQueries <= 2,
+            $"Cache stampede detected! Expected <= 2 DB queries via single-flight coalescing, but executed {actualDbQueries}.");
+
+        var baselineAtp = stampedeResults[0].GetProperty("globalSellableAtp").GetInt32();
+        Assert.All(stampedeResults, r => Assert.Equal(baselineAtp, r.GetProperty("globalSellableAtp").GetInt32()));
+
+        // 2. Immediately mutate inventory via reservation (invalidates SKU cache)
+        var reserveReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "STAMPEDE-WRITE-01",
+                sku = "SHOE-VPR-001",
+                region = "NA",
+                channel = "DTC",
+                quantity = 250,
+                type = "Hard",
+                requestedDeliveryDate = coldDeliveryDate
+            })
+        };
+        reserveReq.Headers.Add("Idempotency-Key", "stampede-write-key-01");
+        var reserveRes = await _client.SendAsync(reserveReq);
+        Assert.Equal(HttpStatusCode.Created, reserveRes.StatusCode);
+
+        // 3. Subsequent read must immediately reflect the 250-unit reduction (no stale cache poisoning)
+        var postWriteAtp = await _client.GetFromJsonAsync<JsonElement>(
+            $"/api/atp/SHOE-VPR-001?channel=DTC&deliveryDate={coldDeliveryDate}");
+
+        Assert.False(postWriteAtp.GetProperty("cacheHit").GetBoolean());
+        var updatedAtp = postWriteAtp.GetProperty("globalSellableAtp").GetInt32();
+        Assert.True(updatedAtp < baselineAtp, $"Expected ATP to drop after reservation, but remained {updatedAtp}.");
+    }
+
 }

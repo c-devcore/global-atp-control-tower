@@ -12,20 +12,43 @@ public interface IAtpCacheService
     Task<long> GetSkuVersionAsync(string tenantId, string sku, CancellationToken ct = default);
 }
 
-public sealed class RedisAtpCacheService(IConnectionMultiplexer redis) : IAtpCacheService
+public sealed partial class RedisAtpCacheService(
+    IConnectionMultiplexer redis,
+    ILogger<RedisAtpCacheService> logger) : IAtpCacheService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly IDatabase _db = redis.GetDatabase();
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Redis unavailable reading SKU version for {TenantId}:{Sku}; bypassing cache.")]
+    private partial void LogVersionReadFailed(Exception ex, string tenantId, string sku);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Redis GET failed for key {CacheKey}; falling back to database.")]
+    private partial void LogCacheGetFailed(Exception ex, string cacheKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Redis SET failed for key {CacheKey}; continuing without caching.")]
+    private partial void LogCacheSetFailed(Exception ex, string cacheKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Redis INCR invalidation failed for {TenantId}:{Sku}.")]
+    private partial void LogInvalidationFailed(Exception ex, string tenantId, string sku);
+
     public async Task<long> GetSkuVersionAsync(string tenantId, string sku, CancellationToken ct = default)
     {
         var versionKey = $"atp:ver:{tenantId}:{sku}";
-        var val = await _db.StringGetAsync(versionKey);
-        if (val.HasValue && long.TryParse(val.ToString(), out var parsed))
-            return parsed;
+        try
+        {
+            var val = await _db.StringGetAsync(versionKey);
+            if (val.HasValue && long.TryParse(val.ToString(), out var parsed))
+                return parsed;
 
-        await _db.StringSetAsync(versionKey, 1);
-        return 1;
+            await _db.StringSetAsync(versionKey, 1, when: When.NotExists);
+            var initialized = await _db.StringGetAsync(versionKey);
+            return initialized.HasValue && long.TryParse(initialized.ToString(), out var ver) ? ver : 1;
+        }
+        catch (RedisException ex)
+        {
+            LogVersionReadFailed(ex, tenantId, sku);
+            return 0;
+        }
     }
 
     public string BuildAtpKey(string tenantId, string sku, string region, string channel, DateOnly deliveryDate, long version) =>
@@ -33,23 +56,44 @@ public sealed class RedisAtpCacheService(IConnectionMultiplexer redis) : IAtpCac
 
     public async Task<T?> GetAsync<T>(string key, CancellationToken ct = default)
     {
-        var payload = await _db.StringGetAsync(key);
-        if (!payload.HasValue)
-            return default;
+        try
+        {
+            var payload = await _db.StringGetAsync(key);
+            if (!payload.HasValue)
+                return default;
 
-        return JsonSerializer.Deserialize<T>(payload.ToString(), JsonOptions);
+            return JsonSerializer.Deserialize<T>(payload.ToString(), JsonOptions);
+        }
+        catch (RedisException ex)
+        {
+            LogCacheGetFailed(ex, key);
+            return default;
+        }
     }
 
     public async Task SetAsync<T>(string key, T value, TimeSpan ttl, CancellationToken ct = default)
     {
-        var serialized = JsonSerializer.Serialize(value, JsonOptions);
-        await _db.StringSetAsync(key, serialized, ttl);
+        try
+        {
+            var serialized = JsonSerializer.Serialize(value, JsonOptions);
+            await _db.StringSetAsync(key, serialized, ttl);
+        }
+        catch (RedisException ex)
+        {
+            LogCacheSetFailed(ex, key);
+        }
     }
 
     public async Task InvalidateSkuAsync(string tenantId, string sku, CancellationToken ct = default)
     {
-        // O(1) atomic version bump invalidates all regional/channel/date permutations for this SKU
         var versionKey = $"atp:ver:{tenantId}:{sku}";
-        await _db.StringIncrementAsync(versionKey);
+        try
+        {
+            await _db.StringIncrementAsync(versionKey);
+        }
+        catch (RedisException ex)
+        {
+            LogInvalidationFailed(ex, tenantId, sku);
+        }
     }
 }
