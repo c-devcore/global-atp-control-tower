@@ -1,3 +1,4 @@
+using GlobalAtp.Api.Infrastructure.Idempotency;
 using GlobalAtp.Api.Infrastructure.Persistence;
 using MassTransit;
 using Microsoft.AspNetCore.Mvc;
@@ -60,6 +61,7 @@ public static class ReportShipmentDelay
                     DelayDays: request.DelayDays,
                     StatusUrl: $"/api/disruptions/{correlationId}"));
         })
+        .AddEndpointFilter<IdempotencyEndpointFilter>()
         .WithName("ReportShipmentDelay")
         .WithTags("Supply Disruption Saga")
         .Produces<ReportDelayAcceptedResponse>(StatusCodes.Status202Accepted)

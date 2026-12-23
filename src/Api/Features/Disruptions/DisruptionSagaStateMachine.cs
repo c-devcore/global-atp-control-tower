@@ -12,6 +12,7 @@ public sealed class DisruptionSagaStateMachine : MassTransitStateMachine<Disrupt
 {
     public State Resolved { get; private set; } = null!;
     public State Escalated { get; private set; } = null!;
+    public State Faulted { get; private set; } = null!;
 
     public Event<InboundShipmentDelayed> ShipmentDelayed { get; private set; } = null!;
 
@@ -47,6 +48,10 @@ public sealed class DisruptionSagaStateMachine : MassTransitStateMachine<Disrupt
                         .TransitionTo(Escalated),
                     resolve => resolve
                         .TransitionTo(Resolved)));
+
+        // Safely ignore duplicate redeliveries once the saga has already reached a terminal state
+        During(Resolved, Escalated, Faulted,
+            Ignore(ShipmentDelayed));
     }
 }
 

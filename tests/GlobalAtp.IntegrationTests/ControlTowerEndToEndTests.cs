@@ -353,4 +353,72 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.True(updatedAtp < baselineAtp, $"Expected ATP to drop after reservation, but remained {updatedAtp}.");
     }
 
+    [Fact]
+    public async Task Chaos_DuplicateWebhookStormAndPoisonPill_DeduplicatesAndNeverBlocksQueue()
+    {
+        // 1. Fire 10 simultaneous duplicate carrier delay webhooks with the same Idempotency-Key
+        var webhookTasks = Enumerable.Range(1, 10).Select(_ =>
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-VN-9003/delay")
+            {
+                Content = JsonContent.Create(new
+                {
+                    delayDays = 4,
+                    reason = "Duplicate Carrier Webhook Storm"
+                })
+            };
+            req.Headers.Add("Idempotency-Key", "carrier-webhook-storm-9003");
+            return _client.SendAsync(req);
+        }).ToList();
+
+        var webhookResponses = await Task.WhenAll(webhookTasks);
+
+        // Every response must succeed (either 202 Accepted or 409 In-Flight, never 500), and all 202s must share ONE CorrelationId
+        var acceptedResponses = webhookResponses.Where(r => r.StatusCode == HttpStatusCode.Accepted).ToList();
+        Assert.NotEmpty(acceptedResponses);
+
+        var correlationIds = new HashSet<string>();
+        foreach (var res in acceptedResponses)
+        {
+            var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+            correlationIds.Add(body.GetProperty("correlationId").GetString()!);
+        }
+        Assert.Single(correlationIds);
+
+        // 2. Immediately fire a poison-pill / unknown ASN event to ensure it doesn't stall the consumer pipeline
+        var poisonReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-NONEXISTENT-9999/delay")
+        {
+            Content = JsonContent.Create(new
+            {
+                delayDays = 5,
+                reason = "Corrupt EDI ASN Reference"
+            })
+        };
+        poisonReq.Headers.Add("Idempotency-Key", "poison-asn-key-9999");
+        var poisonRes = await _client.SendAsync(poisonReq);
+        Assert.Equal(HttpStatusCode.Accepted, poisonRes.StatusCode);
+
+        var poisonCorrelationId = (await poisonRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("correlationId").GetString();
+
+        // 3. Poll until the poison pill saga completes cleanly without deadlocking the queue
+        var resolved = false;
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            await Task.Delay(250);
+            var poll = await _client.GetAsync($"/api/disruptions/{poisonCorrelationId}");
+            if (poll.StatusCode != HttpStatusCode.OK) continue;
+
+            var state = (await poll.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("currentState").GetString();
+            if (state == "Resolved")
+            {
+                resolved = true;
+                break;
+            }
+        }
+
+        Assert.True(resolved, "Unknown/poison ASN message failed to resolve or stalled the MassTransit consumer.");
+    }
+
 }

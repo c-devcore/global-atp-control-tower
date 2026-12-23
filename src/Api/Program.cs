@@ -89,10 +89,31 @@ builder.Services.AddMassTransit(x =>
         o.UseBusOutbox();
     });
 
+    // Enforce Transactional Inbox deduplication + Two-Tier Retries on all Saga/Consumer endpoints
+    x.AddConfigureEndpointsCallback((context, _, cfg) =>
+    {
+        cfg.UseEntityFrameworkOutbox<AtpDbContext>(context);
+
+        // Tier 1: Fast in-memory retries with jitter, ignoring non-transient poison pills
+        cfg.UseMessageRetry(r =>
+        {
+            r.Ignore<ArgumentException>();
+            r.Ignore<System.Text.Json.JsonException>();
+            r.Exponential(3, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(250));
+        });
+
+        // Tier 2: Delayed broker redelivery to survive sustained flash-sale lock contention
+        cfg.UseDelayedRedelivery(r =>
+        {
+            r.Ignore<ArgumentException>();
+            r.Ignore<System.Text.Json.JsonException>();
+            r.Intervals(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(25));
+        });
+    });
+
     x.UsingRabbitMq((context, cfg) =>
     {
         cfg.Host(new Uri(rabbitConn));
-        cfg.UseMessageRetry(r => r.Exponential(3, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(200)));
         cfg.ConfigureEndpoints(context);
     });
 });
