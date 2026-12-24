@@ -128,7 +128,8 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
     [Fact]
     public async Task InboundShipmentDelay_TriggersMassTransitSaga_AndAutonomouslyReallocatesOrder()
     {
-        var deliveryDate = "2026-12-26";
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(45))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         // 1. Place a 900-unit EMEA DTC reservation relying on ASN-ID-9002
         var reserveReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
@@ -148,12 +149,17 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         var reserveRes = await _client.SendAsync(reserveReq);
         Assert.Equal(HttpStatusCode.Created, reserveRes.StatusCode);
 
-        // 2. Report a 10-day delay on ASN-ID-9002
-        var delayRes = await _client.PostAsJsonAsync("/api/shipments/ASN-ID-9002/delay", new
+        // 2. Report a 30-day delay on ASN-ID-9002 (with required Idempotency-Key)
+        var delayReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-ID-9002/delay")
         {
-            delayDays = 10,
-            reason = "Automated E2E Test Port Congestion"
-        });
+            Content = JsonContent.Create(new
+            {
+                delayDays = 30,
+                reason = "Automated E2E Test Port Congestion"
+            })
+        };
+        delayReq.Headers.Add("Idempotency-Key", "saga-e2e-delay-key-01");
+        var delayRes = await _client.SendAsync(delayReq);
         Assert.Equal(HttpStatusCode.Accepted, delayRes.StatusCode);
 
         var delayBody = await delayRes.Content.ReadFromJsonAsync<JsonElement>();
@@ -228,11 +234,16 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         var startingGlobalDtcAtp = beforeAtp.GetProperty("globalSellableAtp").GetInt32();
 
         // 3. Fire Shipment Delay (triggers async Saga) AT THE EXACT SAME TIME as 20 concurrent NA allocations
-        var delayTask = _client.PostAsJsonAsync("/api/shipments/ASN-ID-9002/delay", new
+        var delayReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-ID-9002/delay")
         {
-            delayDays = 20,
-            reason = "Chaos Test Typhoon"
-        });
+            Content = JsonContent.Create(new
+            {
+                delayDays = 20,
+                reason = "Chaos Test Typhoon"
+            })
+        };
+        delayReq.Headers.Add("Idempotency-Key", "chaos-typhoon-delay-01");
+        var delayTask = _client.SendAsync(delayReq);
 
         var allocationTasks = Enumerable.Range(1, 20).Select(i =>
         {
@@ -419,6 +430,96 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         }
 
         Assert.True(resolved, "Unknown/poison ASN message failed to resolve or stalled the MassTransit consumer.");
+    }
+
+    [Fact]
+    public async Task Chaos_DuplicateOrderReferenceWithNewIdempotencyKey_BlocksDoubleAllocation()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(25))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var req1 = new HttpRequestMessage(HttpMethod.Post, "/api/orders/allocate")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "DUP-ORD-9901",
+                sku = "APRL-GORE-102",
+                destinationRegion = "EMEA",
+                channel = "DTC",
+                quantity = 50,
+                requestedDeliveryDate = deliveryDate,
+                allowCrossBorderSplit = false
+            })
+        };
+        req1.Headers.Add("Idempotency-Key", "dup-ord-key-1");
+
+        var req2 = new HttpRequestMessage(HttpMethod.Post, "/api/orders/allocate")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "DUP-ORD-9901",
+                sku = "APRL-GORE-102",
+                destinationRegion = "EMEA",
+                channel = "DTC",
+                quantity = 50,
+                requestedDeliveryDate = deliveryDate,
+                allowCrossBorderSplit = false
+            })
+        };
+        req2.Headers.Add("Idempotency-Key", "dup-ord-key-2");
+
+        var res1 = await _client.SendAsync(req1);
+        var res2 = await _client.SendAsync(req2);
+
+        Assert.Equal(HttpStatusCode.OK, res1.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, res2.StatusCode);
+        var err = await res2.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Allocation.DuplicateOrderReference", err.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Chaos_IdempotencyKeyReuseWithDifferentPayload_Returns422PayloadMismatch()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(25))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var req1 = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "IDEM-MISMATCH-01",
+                sku = "APRL-GORE-102",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 10,
+                type = "Soft",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        req1.Headers.Add("Idempotency-Key", "shared-idem-key-mismatch");
+
+        var req2 = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "IDEM-MISMATCH-01",
+                sku = "APRL-GORE-102",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 99,
+                type = "Soft",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        req2.Headers.Add("Idempotency-Key", "shared-idem-key-mismatch");
+
+        var res1 = await _client.SendAsync(req1);
+        var res2 = await _client.SendAsync(req2);
+
+        Assert.Equal(HttpStatusCode.Created, res1.StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, res2.StatusCode);
+        var err = await res2.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Idempotency.PayloadMismatch", err.GetProperty("code").GetString());
     }
 
 }

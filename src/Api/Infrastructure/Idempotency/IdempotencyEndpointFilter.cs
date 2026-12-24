@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using StackExchange.Redis;
 
@@ -6,7 +8,7 @@ namespace GlobalAtp.Api.Infrastructure.Idempotency;
 public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IEndpointFilter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private sealed record CachedHttpResponse(int StatusCode, string JsonBody);
+    private sealed record CachedHttpResponse(int StatusCode, string JsonBody, string PayloadHash);
 
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
@@ -21,6 +23,7 @@ public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IE
             });
         }
 
+        var payloadHash = ComputePayloadHash(context);
         var tenantId = httpContext.Request.Headers.TryGetValue("X-Tenant-Id", out var t) && !string.IsNullOrWhiteSpace(t)
             ? t.ToString().Trim()
             : "global-athletics";
@@ -32,7 +35,13 @@ public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IE
         var existing = await db.StringGetAsync(redisKey);
         if (existing.HasValue)
         {
-            if (existing.ToString() == "IN_FLIGHT")
+            for (var i = 0; i < 15 && existing.HasValue && existing.ToString() == "IN_FLIGHT"; i++)
+            {
+                await Task.Delay(100, httpContext.RequestAborted);
+                existing = await db.StringGetAsync(redisKey);
+            }
+
+            if (existing.HasValue && existing.ToString() == "IN_FLIGHT")
             {
                 return Results.Conflict(new
                 {
@@ -41,15 +50,26 @@ public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IE
                 });
             }
 
-            var cached = JsonSerializer.Deserialize<CachedHttpResponse>(existing.ToString(), JsonOptions);
-            if (cached is not null)
+            if (existing.HasValue)
             {
-                httpContext.Response.Headers["X-Idempotent-Replay"] = "true";
-                return Results.Content(cached.JsonBody, "application/json", statusCode: cached.StatusCode);
+                var cached = JsonSerializer.Deserialize<CachedHttpResponse>(existing.ToString(), JsonOptions);
+                if (cached is not null)
+                {
+                    if (!string.Equals(cached.PayloadHash, payloadHash, StringComparison.Ordinal))
+                    {
+                        return Results.UnprocessableEntity(new
+                        {
+                            Code = "Idempotency.PayloadMismatch",
+                            Message = "Idempotency-Key was already used with a different request payload."
+                        });
+                    }
+
+                    httpContext.Response.Headers["X-Idempotent-Replay"] = "true";
+                    return Results.Content(cached.JsonBody, "application/json", statusCode: cached.StatusCode);
+                }
             }
         }
 
-        // Claim the key atomically for 30s while processing
         var claimed = await db.StringSetAsync(redisKey, "IN_FLIGHT", TimeSpan.FromSeconds(30), When.NotExists);
         if (!claimed)
         {
@@ -67,11 +87,10 @@ public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IE
             if (result is IStatusCodeHttpResult statusResult && result is IValueHttpResult valueResult)
             {
                 var statusCode = statusResult.StatusCode ?? StatusCodes.Status200OK;
-                // Cache definitive 2xx and 4xx business outcomes (not 5xx transient errors)
-                if (statusCode is >= 200 and < 500)
+                if (statusCode is >= 200 and < 500 and not StatusCodes.Status409Conflict)
                 {
                     var body = JsonSerializer.Serialize(valueResult.Value, JsonOptions);
-                    var record = JsonSerializer.Serialize(new CachedHttpResponse(statusCode, body), JsonOptions);
+                    var record = JsonSerializer.Serialize(new CachedHttpResponse(statusCode, body, payloadHash), JsonOptions);
                     await db.StringSetAsync(redisKey, record, TimeSpan.FromHours(24));
                     return result;
                 }
@@ -85,5 +104,21 @@ public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IE
             await db.KeyDeleteAsync(redisKey);
             throw;
         }
+    }
+
+    private static string ComputePayloadHash(EndpointFilterInvocationContext context)
+    {
+        var bodyArg = context.Arguments.FirstOrDefault(arg =>
+            arg is not null &&
+            arg is not HttpContext &&
+            arg is not CancellationToken &&
+            arg.GetType().Namespace?.StartsWith("GlobalAtp.Api", StringComparison.Ordinal) == true &&
+            !arg.GetType().Name.Contains("Handler", StringComparison.Ordinal));
+
+        var canonical = bodyArg is not null
+            ? JsonSerializer.Serialize(bodyArg, JsonOptions)
+            : $"{context.HttpContext.Request.Method}:{context.HttpContext.Request.Path}";
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 }

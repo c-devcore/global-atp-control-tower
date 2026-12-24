@@ -139,12 +139,6 @@ public static class ReserveStock
             // Invalidate Redis ATP read cache immediately
             await cache.InvalidateSkuAsync(tenantId, normalizedSku, ct);
 
-            ControlTowerTelemetry.RecordReservationCreated(
-                normalizedSku,
-                request.Region.ToString(),
-                request.Channel.ToString(),
-                request.Quantity);
-
             var remainingAtp = position.CalculateChannelAtp(request.Channel, request.RequestedDeliveryDate, today);
 
             return new ReserveStockResponse(

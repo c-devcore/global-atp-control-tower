@@ -78,6 +78,18 @@ public static class AllocateOrder
                     new Error("Allocation.ContentionTimeout", "High global contention on SKU; please retry.")), null);
             }
 
+            // ---> NEW CHANGE 1: Reject duplicate OrderReference (exact or multi-leg prefix) <---
+            var alreadyAllocated = await db.StockReservations
+                .AsNoTracking()
+                .AnyAsync(x => x.TenantId == tenantId &&
+                    (x.OrderReference == normalizedOrderRef || x.OrderReference.StartsWith(normalizedOrderRef + "-LEG")), ct);
+
+            if (alreadyAllocated)
+            {
+                return (Result.Failure<AllocateOrderResponse>(
+                    new Error("Allocation.DuplicateOrderReference", $"Order '{normalizedOrderRef}' has already been allocated.")), null);
+            }
+
             var positions = await db.InventoryPositions
                 .Include(x => x.ChannelAllocations)
                 .Include(x => x.InboundShipments)
@@ -172,7 +184,17 @@ public static class AllocateOrder
                     legMargin));
             }
 
-            await db.SaveChangesAsync(ct);
+            // ---> NEW CHANGE 2: Catch optimistic concurrency conflict instead of 500 <---
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return (Result.Failure<AllocateOrderResponse>(
+                    new Error("Allocation.OptimisticConcurrencyConflict", "Inventory state changed concurrently; please retry.")), null);
+            }
+
             await cache.InvalidateSkuAsync(tenantId, normalizedSku, ct);
             ControlTowerTelemetry.RecordOrderAllocated(normalizedSku, evaluation.Outcome.ToString());
 
@@ -212,12 +234,19 @@ public static class AllocateOrder
             if (blockedDetails is not null)
                 return Results.UnprocessableEntity(blockedDetails);
 
-            return Results.BadRequest(new { result.Error.Code, result.Error.Message });
+            // ---> NEW CHANGE 3: Return 409 Conflict for contention/concurrency errors <---
+            return result.Error.Code switch
+            {
+                "Allocation.ContentionTimeout" or "Allocation.OptimisticConcurrencyConflict" =>
+                    Results.Conflict(new { result.Error.Code, result.Error.Message }),
+                _ => Results.BadRequest(new { result.Error.Code, result.Error.Message })
+            };
         })
         .AddEndpointFilter<IdempotencyEndpointFilter>()
         .WithName("AllocateOrderWithMarginRouting")
         .WithTags("Smart Margin Routing")
         .Produces<AllocateOrderResponse>(StatusCodes.Status200OK)
+        .Produces(StatusCodes.Status409Conflict)
         .Produces<MarginGuardrailBlockedResponse>(StatusCodes.Status422UnprocessableEntity);
 
         return app;
