@@ -522,4 +522,63 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.Equal("Idempotency.PayloadMismatch", err.GetProperty("code").GetString());
     }
 
+    [Fact]
+    public async Task Chaos_RedisOutage_DegradesGracefullyWithout500_AndRecoversAfterRestore()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(35))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        await factory.PauseRedisAsync();
+        try
+        {
+            // 1. Read path must bypass broken Redis cache and serve directly from Postgres (200 OK)
+            var atpRes = await _client.GetAsync($"/api/atp/APRL-GORE-102?channel=DTC&deliveryDate={deliveryDate}");
+            Assert.Equal(HttpStatusCode.OK, atpRes.StatusCode);
+            var atpBody = await atpRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.False(atpBody.GetProperty("cacheHit").GetBoolean());
+
+            // 2. Write path must fail fast with 409 Conflict (not 500 Internal Server Error)
+            var writeReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+            {
+                Content = JsonContent.Create(new
+                {
+                    orderReference = "REDIS-OUTAGE-01",
+                    sku = "APRL-GORE-102",
+                    region = "EMEA",
+                    channel = "DTC",
+                    quantity = 5,
+                    type = "Soft",
+                    requestedDeliveryDate = deliveryDate
+                })
+            };
+            writeReq.Headers.Add("Idempotency-Key", "redis-outage-key-01");
+            var writeRes = await _client.SendAsync(writeReq);
+
+            Assert.Equal(HttpStatusCode.Conflict, writeRes.StatusCode);
+            Assert.True(writeRes.Headers.Contains("X-Idempotency-Degraded"));
+        }
+        finally
+        {
+            await factory.UnpauseRedisAsync();
+        }
+
+        // 3. Once Redis recovers, reservations succeed again without needing app restart
+        var recoveryReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "REDIS-RECOVERY-01",
+                sku = "APRL-GORE-102",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 5,
+                type = "Soft",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        recoveryReq.Headers.Add("Idempotency-Key", "redis-recovery-key-01");
+        var recoveryRes = await _client.SendAsync(recoveryReq);
+        Assert.Equal(HttpStatusCode.Created, recoveryRes.StatusCode);
+    }
+
 }

@@ -44,7 +44,7 @@ public sealed partial class RedisAtpCacheService(
             var initialized = await _db.StringGetAsync(versionKey);
             return initialized.HasValue && long.TryParse(initialized.ToString(), out var ver) ? ver : 1;
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             LogVersionReadFailed(ex, tenantId, sku);
             return 0;
@@ -64,7 +64,7 @@ public sealed partial class RedisAtpCacheService(
 
             return JsonSerializer.Deserialize<T>(payload.ToString(), JsonOptions);
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             LogCacheGetFailed(ex, key);
             return default;
@@ -78,7 +78,7 @@ public sealed partial class RedisAtpCacheService(
             var serialized = JsonSerializer.Serialize(value, JsonOptions);
             await _db.StringSetAsync(key, serialized, ttl);
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             LogCacheSetFailed(ex, key);
         }
@@ -91,7 +91,7 @@ public sealed partial class RedisAtpCacheService(
         {
             await _db.StringIncrementAsync(versionKey);
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             LogInvalidationFailed(ex, tenantId, sku);
         }

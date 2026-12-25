@@ -25,6 +25,10 @@ public sealed class ControlTowerWebAppFactory : WebApplicationFactory<Program>, 
         .WithPassword("atp_password")
         .Build();
 
+    public Task PauseRedisAsync() => _redis.PauseAsync();
+
+    public Task UnpauseRedisAsync() => _redis.UnpauseAsync();
+
     public async Task InitializeAsync()
     {
         await Task.WhenAll(

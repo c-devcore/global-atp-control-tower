@@ -51,23 +51,27 @@ var rabbitConn = builder.Configuration.GetConnectionString("RabbitMq")
     ?? throw new InvalidOperationException("RabbitMq connection string is missing.");
 
 builder.Services.AddDbContext<AtpDbContext>(options =>
-    options.UseNpgsql(postgresConn));
- 
+    options.UseNpgsql(postgresConn, npgsql => npgsql.CommandTimeout(5)));
+
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
 {
     var options = ConfigurationOptions.Parse(redisConn);
     options.AbortOnConnectFail = false;
-    options.ConnectTimeout = 10000;
-    options.SyncTimeout = 5000;
+    options.ConnectTimeout = 2000;
+    options.SyncTimeout = 2000;
     return ConnectionMultiplexer.Connect(options);
 });
 
 builder.Services.AddSingleton<IDistributedLockService, RedisDistributedLockService>();
 builder.Services.AddScoped<IAtpCacheService, RedisAtpCacheService>();
 
-builder.Services.AddSingleton<IConnection>(_ =>
+builder.Services.AddSingleton<RabbitMQ.Client.IConnection>(_ =>
 {
-    var factory = new ConnectionFactory { Uri = new Uri(rabbitConn) };
+    var factory = new RabbitMQ.Client.ConnectionFactory
+    {
+        Uri = new Uri(rabbitConn),
+        RequestedConnectionTimeout = TimeSpan.FromSeconds(2)
+    };
     return factory.CreateConnectionAsync().GetAwaiter().GetResult();
 });
 

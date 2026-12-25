@@ -5,10 +5,15 @@ using StackExchange.Redis;
 
 namespace GlobalAtp.Api.Infrastructure.Idempotency;
 
-public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IEndpointFilter
+public sealed partial class IdempotencyEndpointFilter(
+    IConnectionMultiplexer redis,
+    ILogger<IdempotencyEndpointFilter> logger) : IEndpointFilter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record CachedHttpResponse(int StatusCode, string JsonBody, string PayloadHash);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Redis unavailable in IdempotencyEndpointFilter for key {RedisKey}; falling back to DB uniqueness guards.")]
+    private partial void LogRedisFallback(Exception ex, string redisKey);
 
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
@@ -32,52 +37,67 @@ public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IE
         var redisKey = $"idem:{tenantId}:{httpContext.Request.Path}:{idempotencyKey}";
         var db = redis.GetDatabase();
 
-        var existing = await db.StringGetAsync(redisKey);
-        if (existing.HasValue)
+        var redisAvailable = true;
+        try
         {
-            for (var i = 0; i < 15 && existing.HasValue && existing.ToString() == "IN_FLIGHT"; i++)
+            var existing = await db.StringGetAsync(redisKey);
+            if (existing.HasValue)
             {
-                await Task.Delay(100, httpContext.RequestAborted);
-                existing = await db.StringGetAsync(redisKey);
+                for (var i = 0; i < 15 && existing.HasValue && existing.ToString() == "IN_FLIGHT"; i++)
+                {
+                    await Task.Delay(100, httpContext.RequestAborted);
+                    existing = await db.StringGetAsync(redisKey);
+                }
+
+                if (existing.HasValue && existing.ToString() == "IN_FLIGHT")
+                {
+                    return Results.Conflict(new
+                    {
+                        Code = "Idempotency.RequestInProgress",
+                        Message = "A request with this Idempotency-Key is currently being processed."
+                    });
+                }
+
+                if (existing.HasValue)
+                {
+                    var cached = JsonSerializer.Deserialize<CachedHttpResponse>(existing.ToString(), JsonOptions);
+                    if (cached is not null)
+                    {
+                        if (!string.Equals(cached.PayloadHash, payloadHash, StringComparison.Ordinal))
+                        {
+                            return Results.UnprocessableEntity(new
+                            {
+                                Code = "Idempotency.PayloadMismatch",
+                                Message = "Idempotency-Key was already used with a different request payload."
+                            });
+                        }
+
+                        httpContext.Response.Headers["X-Idempotent-Replay"] = "true";
+                        return Results.Content(cached.JsonBody, "application/json", statusCode: cached.StatusCode);
+                    }
+                }
             }
 
-            if (existing.HasValue && existing.ToString() == "IN_FLIGHT")
+            var claimed = await db.StringSetAsync(redisKey, "IN_FLIGHT", TimeSpan.FromSeconds(30), When.NotExists);
+            if (!claimed)
             {
                 return Results.Conflict(new
                 {
-                    Code = "Idempotency.RequestInProgress",
-                    Message = "A request with this Idempotency-Key is currently being processed."
+                    Code = "Idempotency.ConcurrentDuplicate",
+                    Message = "Duplicate concurrent request detected for this Idempotency-Key."
                 });
             }
-
-            if (existing.HasValue)
-            {
-                var cached = JsonSerializer.Deserialize<CachedHttpResponse>(existing.ToString(), JsonOptions);
-                if (cached is not null)
-                {
-                    if (!string.Equals(cached.PayloadHash, payloadHash, StringComparison.Ordinal))
-                    {
-                        return Results.UnprocessableEntity(new
-                        {
-                            Code = "Idempotency.PayloadMismatch",
-                            Message = "Idempotency-Key was already used with a different request payload."
-                        });
-                    }
-
-                    httpContext.Response.Headers["X-Idempotent-Replay"] = "true";
-                    return Results.Content(cached.JsonBody, "application/json", statusCode: cached.StatusCode);
-                }
-            }
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            redisAvailable = false;
+            LogRedisFallback(ex, redisKey);
+            httpContext.Response.Headers["X-Idempotency-Degraded"] = "true";
         }
 
-        var claimed = await db.StringSetAsync(redisKey, "IN_FLIGHT", TimeSpan.FromSeconds(30), When.NotExists);
-        if (!claimed)
+        if (!redisAvailable)
         {
-            return Results.Conflict(new
-            {
-                Code = "Idempotency.ConcurrentDuplicate",
-                Message = "Duplicate concurrent request detected for this Idempotency-Key."
-            });
+            return await next(context);
         }
 
         try
@@ -91,18 +111,42 @@ public sealed class IdempotencyEndpointFilter(IConnectionMultiplexer redis) : IE
                 {
                     var body = JsonSerializer.Serialize(valueResult.Value, JsonOptions);
                     var record = JsonSerializer.Serialize(new CachedHttpResponse(statusCode, body, payloadHash), JsonOptions);
-                    await db.StringSetAsync(redisKey, record, TimeSpan.FromHours(24));
+                    await SafeRedisWriteAsync(db, redisKey, record, TimeSpan.FromHours(24));
                     return result;
                 }
             }
 
-            await db.KeyDeleteAsync(redisKey);
+            await SafeRedisDeleteAsync(db, redisKey);
             return result;
         }
         catch
         {
-            await db.KeyDeleteAsync(redisKey);
+            await SafeRedisDeleteAsync(db, redisKey);
             throw;
+        }
+    }
+
+    private async Task SafeRedisWriteAsync(IDatabase db, string key, string value, TimeSpan ttl)
+    {
+        try
+        {
+            await db.StringSetAsync(key, value, ttl);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            LogRedisFallback(ex, key);
+        }
+    }
+
+    private async Task SafeRedisDeleteAsync(IDatabase db, string key)
+    {
+        try
+        {
+            await db.KeyDeleteAsync(key);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            LogRedisFallback(ex, key);
         }
     }
 
