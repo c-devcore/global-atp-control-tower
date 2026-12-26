@@ -128,12 +128,18 @@ public static class ReserveStock
                     request.Region.ToString(),
                     request.Channel.ToString(),
                     request.Quantity);
-
             }
             catch (DbUpdateConcurrencyException)
             {
+                ControlTowerTelemetry.RecordConcurrencyConflict("ReserveStock", "OptimisticConcurrency");
                 return Result.Failure<ReserveStockResponse>(
                     new Error("Reservation.OptimisticConcurrencyConflict", "Inventory state changed concurrently; please retry."));
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+            {
+                ControlTowerTelemetry.RecordConcurrencyConflict("ReserveStock", "UniqueViolation");
+                return Result.Failure<ReserveStockResponse>(
+                    new Error("Reservation.DuplicateOrderReference", $"Order '{normalizedOrderRef}' already has an active reservation."));
             }
 
             // Invalidate Redis ATP read cache immediately

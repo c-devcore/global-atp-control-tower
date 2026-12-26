@@ -40,6 +40,14 @@ public static class ControlTowerTelemetry
     public static readonly Counter<long> DisruptionsMitigatedCounter =
         Meter.CreateCounter<long>("atp.disruptions.mitigated", description: "Number of supply disruption sagas processed");
 
+        public static readonly Counter<long> ConcurrencyConflictsCounter =
+        Meter.CreateCounter<long>("atp.concurrency.conflicts", description: "Number of concurrency, lock contention, or unique constraint conflicts");
+
+    public static void RecordConcurrencyConflict(string operation, string reason) =>
+        ConcurrencyConflictsCounter.Add(1,
+            new KeyValuePair<string, object?>("operation", operation),
+            new KeyValuePair<string, object?>("reason", reason));
+
     public static void RecordCacheHit(string sku)
     {
         Interlocked.Increment(ref _cacheHits);

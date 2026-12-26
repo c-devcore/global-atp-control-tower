@@ -184,15 +184,21 @@ public static class AllocateOrder
                     legMargin));
             }
 
-            // ---> NEW CHANGE 2: Catch optimistic concurrency conflict instead of 500 <---
             try
             {
                 await db.SaveChangesAsync(ct);
             }
             catch (DbUpdateConcurrencyException)
             {
+                ControlTowerTelemetry.RecordConcurrencyConflict("AllocateOrder", "OptimisticConcurrency");
                 return (Result.Failure<AllocateOrderResponse>(
                     new Error("Allocation.OptimisticConcurrencyConflict", "Inventory state changed concurrently; please retry.")), null);
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+            {
+                ControlTowerTelemetry.RecordConcurrencyConflict("AllocateOrder", "UniqueViolation");
+                return (Result.Failure<AllocateOrderResponse>(
+                    new Error("Allocation.DuplicateOrderReference", $"Order '{normalizedOrderRef}' has already been allocated.")), null);
             }
 
             await cache.InvalidateSkuAsync(tenantId, normalizedSku, ct);

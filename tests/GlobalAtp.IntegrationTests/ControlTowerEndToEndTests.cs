@@ -581,4 +581,36 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.Equal(HttpStatusCode.Created, recoveryRes.StatusCode);
     }
 
+    [Fact]
+    public async Task Chaos_ConcurrentDuplicateOrderReferenceStorm_Never500sAndAllocatesExactlyOnce()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(28))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var tasks = Enumerable.Range(1, 10).Select(i =>
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+            {
+                Content = JsonContent.Create(new
+                {
+                    orderReference = "RACE-DUP-ORDER-777",
+                    sku = "APRL-GORE-102",
+                    region = "EMEA",
+                    channel = "DTC",
+                    quantity = 20,
+                    type = "Hard",
+                    requestedDeliveryDate = deliveryDate
+                })
+            };
+            req.Headers.Add("Idempotency-Key", $"race-dup-key-{i:D2}");
+            return _client.SendAsync(req);
+        }).ToList();
+
+        var responses = await Task.WhenAll(tasks);
+
+        Assert.DoesNotContain(responses, r => r.StatusCode == HttpStatusCode.InternalServerError);
+        Assert.Equal(1, responses.Count(r => r.StatusCode == HttpStatusCode.Created));
+        Assert.Equal(9, responses.Count(r => r.StatusCode is HttpStatusCode.UnprocessableEntity or HttpStatusCode.Conflict));
+    }
+
 }
