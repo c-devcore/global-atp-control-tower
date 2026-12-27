@@ -140,7 +140,7 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
                 sku = "SHOE-VPR-001",
                 region = "EMEA",
                 channel = "DTC",
-                quantity = 900,
+                quantity = 800,
                 type = "Hard",
                 requestedDeliveryDate = deliveryDate
             })
@@ -611,6 +611,66 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.DoesNotContain(responses, r => r.StatusCode == HttpStatusCode.InternalServerError);
         Assert.Equal(1, responses.Count(r => r.StatusCode == HttpStatusCode.Created));
         Assert.Equal(9, responses.Count(r => r.StatusCode is HttpStatusCode.UnprocessableEntity or HttpStatusCode.Conflict));
+    }
+
+    [Fact]
+    public async Task Chaos_CrossChannelConcurrentReservations_NeverExceedPhysicalNetAtp()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(30))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var dtcAtpJson = await _client.GetFromJsonAsync<JsonElement>(
+            $"/api/atp/APRL-GORE-102?region=EMEA&channel=DTC&deliveryDate={deliveryDate}");
+        var emeaRegion = dtcAtpJson.GetProperty("regions").EnumerateArray().First();
+        var totalNetAtp = emeaRegion.GetProperty("totalNetAtp").GetInt32();
+        var dtcRingFenced = emeaRegion.GetProperty("channelRingFencedAtp").GetInt32();
+
+        Assert.True(dtcRingFenced <= totalNetAtp,
+            $"Ring-fenced DTC ATP ({dtcRingFenced}) exceeds physical Net ATP ({totalNetAtp})!");
+
+        var dtcTasks = Enumerable.Range(1, 10).Select(i =>
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+            {
+                Content = JsonContent.Create(new
+                {
+                    orderReference = $"XCHAN-DTC-{i:D2}",
+                    sku = "APRL-GORE-102",
+                    region = "EMEA",
+                    channel = "DTC",
+                    quantity = 200,
+                    type = "Hard",
+                    requestedDeliveryDate = deliveryDate
+                })
+            };
+            req.Headers.Add("Idempotency-Key", $"xchan-dtc-key-{i:D2}");
+            return _client.SendAsync(req);
+        });
+
+        var b2bTasks = Enumerable.Range(1, 10).Select(i =>
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+            {
+                Content = JsonContent.Create(new
+                {
+                    orderReference = $"XCHAN-B2B-{i:D2}",
+                    sku = "APRL-GORE-102",
+                    region = "EMEA",
+                    channel = "B2BWholesale",
+                    quantity = 200,
+                    type = "Hard",
+                    requestedDeliveryDate = deliveryDate
+                })
+            };
+            req.Headers.Add("Idempotency-Key", $"xchan-b2b-key-{i:D2}");
+            return _client.SendAsync(req);
+        });
+
+        var responses = await Task.WhenAll(dtcTasks.Concat(b2bTasks));
+        var totalReserved = responses.Count(r => r.StatusCode == HttpStatusCode.Created) * 200;
+
+        Assert.True(totalReserved <= totalNetAtp,
+            $"Cross-channel oversell! Reserved {totalReserved} > physical Net ATP {totalNetAtp}.");
     }
 
 }

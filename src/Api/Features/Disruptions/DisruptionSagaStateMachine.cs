@@ -157,14 +157,14 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
                 if (reserveResult.IsSuccess)
                 {
                     // Release phantom reservation from disrupted primary DC
-                    primaryPosition.ReleaseReservation(res.Type, res.Quantity);
+                    primaryPosition.ReleaseReservation(res.Channel, res.Type, res.Quantity);
                     res.ReallocateTo(alternateDc.Id, alternateDc.Region);
                     reallocatedCount++;
                     continue;
                 }
             }
 
-            primaryPosition.ReleaseReservation(res.Type, res.Quantity);
+            primaryPosition.ReleaseReservation(res.Channel, res.Type, res.Quantity);
             res.MarkBreached();
             breachedCount++;
             revenueAtRisk += primaryPosition.UnitRetailPriceUsd * res.Quantity;
@@ -190,4 +190,3 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
         IBehavior<DisruptionSagaState, InboundShipmentDelayed> next)
         where TException : Exception => next.Faulted(context);
 }
-

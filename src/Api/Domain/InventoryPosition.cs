@@ -80,6 +80,12 @@ public sealed class InventoryPosition
             .Sum(s => s.Quantity);
     }
 
+    public int CalculateGrossAvailablePool(DateOnly requestedDeliveryDate, DateOnly asOfDate)
+    {
+        var eligibleInTransit = GetEligibleInTransitQuantity(requestedDeliveryDate, asOfDate);
+        return Math.Max(0, OnHandQuantity + eligibleInTransit - SafetyStockBuffer);
+    }
+
     public int CalculateNetAtp(DateOnly requestedDeliveryDate, DateOnly asOfDate)
     {
         var eligibleInTransit = GetEligibleInTransitQuantity(requestedDeliveryDate, asOfDate);
@@ -97,7 +103,11 @@ public sealed class InventoryPosition
         if (rule is null)
             return 0;
 
-        return (int)Math.Floor(totalNetAtp * (rule.AllocationPercentage / 100.0m));
+        var grossPool = CalculateGrossAvailablePool(requestedDeliveryDate, asOfDate);
+        var channelQuota = (int)Math.Floor(grossPool * (rule.AllocationPercentage / 100.0m));
+        var channelRemaining = Math.Max(0, channelQuota - rule.ReservedQuantity);
+
+        return Math.Min(totalNetAtp, channelRemaining);
     }
 
     public Result Reserve(
@@ -110,13 +120,18 @@ public sealed class InventoryPosition
         if (quantity <= 0)
             return Result.Failure(new Error("Reservation.InvalidQuantity", "Quantity must be greater than zero."));
 
+        var totalNetAtp = CalculateNetAtp(requestedDeliveryDate, asOfDate);
         var channelAtp = CalculateChannelAtp(channel, requestedDeliveryDate, asOfDate);
-        if (quantity > channelAtp)
+
+        if (quantity > totalNetAtp || quantity > channelAtp)
         {
             return Result.Failure(new Error(
                 "Reservation.InsufficientChannelAtp",
-                $"Requested {quantity} units for {channel} in {DistributionCenterCode}, but only {channelAtp} ring-fenced units are available."));
+                $"Requested {quantity} units for {channel} in {DistributionCenterCode}, but only {channelAtp} ring-fenced units ({totalNetAtp} net ATP) are available."));
         }
+
+        var rule = _channelAllocations.First(a => a.Channel == channel);
+        rule.AddReservation(quantity);
 
         if (type == ReservationType.Soft)
             SoftReservedQuantity += quantity;
@@ -168,10 +183,13 @@ public sealed class InventoryPosition
 
         return clone;
     }
- 
-    public void ReleaseReservation(ReservationType type, int quantity)
+
+    public void ReleaseReservation(SalesChannel channel, ReservationType type, int quantity)
     {
         if (quantity <= 0) return;
+
+        var rule = _channelAllocations.FirstOrDefault(a => a.Channel == channel);
+        rule?.ReleaseReservation(quantity);
 
         if (type == ReservationType.Soft)
             SoftReservedQuantity = Math.Max(0, SoftReservedQuantity - quantity);
@@ -180,5 +198,4 @@ public sealed class InventoryPosition
 
         LastUpdatedUtc = DateTimeOffset.UtcNow;
     }
-
 }

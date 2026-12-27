@@ -24,10 +24,10 @@ public static class DatabaseInitializer
         var apacSneaker = new InventoryPosition(
             apacSneakerId, DefaultTenantId, "SHOE-VPR-001", "AeroStride Carbon Pro",
             Region.APAC, "DC-SIN-01",
-            onHandQuantity: 1200, safetyStockBuffer: 100, regionalLeadTimeDays: 2,
+            onHandQuantity: 2500, safetyStockBuffer: 100, regionalLeadTimeDays: 2,
             unitRetailPriceUsd: 240.00m, unitLandedCostUsd: 68.00m);
-        apacSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), apacSneakerId, SalesChannel.DTC, 900, 35.0m));
-        apacSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), apacSneakerId, SalesChannel.B2BWholesale, 400, 18.0m));
+        apacSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), apacSneakerId, SalesChannel.DTC, 65, 35.0m));
+        apacSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), apacSneakerId, SalesChannel.B2BWholesale, 35, 18.0m));
         apacSneaker.AddInboundShipment(new InboundShipment(
             Guid.Parse("22222222-2222-2222-2222-222222222201"),
             apacSneakerId, "ASN-VN-9001", "FAC-VN-HOCHIMINH-04", "AIR", 600, today.AddDays(3)));
@@ -38,8 +38,8 @@ public static class DatabaseInitializer
             Region.EMEA, "DC-RTM-01",
             onHandQuantity: 850, safetyStockBuffer: 100, regionalLeadTimeDays: 3,
             unitRetailPriceUsd: 240.00m, unitLandedCostUsd: 72.00m);
-        emeaSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), emeaSneakerId, SalesChannel.DTC, 1100, 35.0m));
-        emeaSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), emeaSneakerId, SalesChannel.B2BWholesale, 500, 18.0m));
+        emeaSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), emeaSneakerId, SalesChannel.DTC, 70, 35.0m));
+        emeaSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), emeaSneakerId, SalesChannel.B2BWholesale, 30, 18.0m));
         emeaSneaker.AddInboundShipment(new InboundShipment(
             Guid.Parse("22222222-2222-2222-2222-222222222202"),
             emeaSneakerId, "ASN-ID-9002", "FAC-ID-JAKARTA-02", "OCEAN", 1000, today.AddDays(6)));
@@ -48,10 +48,10 @@ public static class DatabaseInitializer
         var naSneaker = new InventoryPosition(
             naSneakerId, DefaultTenantId, "SHOE-VPR-001", "AeroStride Carbon Pro",
             Region.NA, "DC-MEM-01",
-            onHandQuantity: 1500, safetyStockBuffer: 150, regionalLeadTimeDays: 3,
+            onHandQuantity: 4500, safetyStockBuffer: 150, regionalLeadTimeDays: 3,
             unitRetailPriceUsd: 240.00m, unitLandedCostUsd: 74.00m);
-        naSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), naSneakerId, SalesChannel.DTC, 1400, 35.0m));
-        naSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), naSneakerId, SalesChannel.B2BWholesale, 600, 18.0m));
+        naSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), naSneakerId, SalesChannel.DTC, 70, 35.0m));
+        naSneaker.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), naSneakerId, SalesChannel.B2BWholesale, 30, 18.0m));
         naSneaker.AddInboundShipment(new InboundShipment(
             Guid.Parse("22222222-2222-2222-2222-222222222203"),
             naSneakerId, "ASN-VN-9003", "FAC-VN-HOCHIMINH-04", "OCEAN", 800, today.AddDays(8)));
@@ -61,13 +61,12 @@ public static class DatabaseInitializer
         var emeaJacket = new InventoryPosition(
             emeaJacketId, DefaultTenantId, "APRL-GORE-102", "StormShield Ultralight Jacket",
             Region.EMEA, "DC-RTM-01",
-            onHandQuantity: 2000, safetyStockBuffer: 200, regionalLeadTimeDays: 2,
+            onHandQuantity: 3000, safetyStockBuffer: 200, regionalLeadTimeDays: 2,
             unitRetailPriceUsd: 180.00m, unitLandedCostUsd: 54.00m);
-        emeaJacket.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), emeaJacketId, SalesChannel.DTC, 1200, 30.0m));
-        emeaJacket.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), emeaJacketId, SalesChannel.B2BWholesale, 1000, 15.0m));
+        emeaJacket.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), emeaJacketId, SalesChannel.DTC, 60, 30.0m));
+        emeaJacket.AddChannelAllocation(new ChannelAllocation(Guid.NewGuid(), emeaJacketId, SalesChannel.B2BWholesale, 40, 15.0m));
 
         db.InventoryPositions.AddRange(apacSneaker, emeaSneaker, naSneaker, emeaJacket);
         await db.SaveChangesAsync(ct);
     }
 }
-

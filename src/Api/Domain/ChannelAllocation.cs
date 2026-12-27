@@ -11,6 +11,9 @@ public sealed class ChannelAllocation
         int allocationPercentage,
         decimal minMarginThresholdPercent)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(allocationPercentage);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(allocationPercentage, 100);
+
         Id = id;
         InventoryPositionId = inventoryPositionId;
         Channel = channel;
@@ -23,11 +26,24 @@ public sealed class ChannelAllocation
     public SalesChannel Channel { get; private set; }
     public int AllocationPercentage { get; private set; }
     public decimal MinMarginThresholdPercent { get; private set; }
+    public int ReservedQuantity { get; private set; }
+
+    public void AddReservation(int quantity)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(quantity);
+        ReservedQuantity += quantity;
+    }
+
+    public void ReleaseReservation(int quantity)
+    {
+        if (quantity <= 0) return;
+        ReservedQuantity = Math.Max(0, ReservedQuantity - quantity);
+    }
 
     public void UpdateAllocation(int newPercentage, decimal? newMinMarginPercent = null)
     {
-        if (newPercentage is < 0 or > 100)
-            throw new ArgumentOutOfRangeException(nameof(newPercentage));
+        ArgumentOutOfRangeException.ThrowIfNegative(newPercentage);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(newPercentage, 100);
 
         AllocationPercentage = newPercentage;
         if (newMinMarginPercent.HasValue)
@@ -35,5 +51,8 @@ public sealed class ChannelAllocation
     }
 
     public ChannelAllocation Clone() =>
-        new(Id, InventoryPositionId, Channel, AllocationPercentage, MinMarginThresholdPercent);
+        new(Id, InventoryPositionId, Channel, AllocationPercentage, MinMarginThresholdPercent)
+        {
+            ReservedQuantity = ReservedQuantity
+        };
 }
