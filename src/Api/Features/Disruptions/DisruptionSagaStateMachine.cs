@@ -115,9 +115,7 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
         // 3. Re-query tracked entities INSIDE the critical section to guarantee fresh RowVersion & ATP
         var shipment = await db.InboundShipments
             .FirstAsync(x => x.Id == shipmentLookup.Id, context.CancellationToken);
-
-        shipment.ApplyDelay(msg.DelayDays, msg.Reason);
-
+ 
         var allSkuPositions = await db.InventoryPositions
             .Include(x => x.ChannelAllocations)
             .Include(x => x.InboundShipments)

@@ -125,6 +125,7 @@ builder.Services.AddMassTransit(x =>
 builder.Services.AddScoped<GetGlobalAtp.Handler>();
 builder.Services.AddScoped<ReserveStock.Handler>();
 builder.Services.AddScoped<AllocateOrder.Handler>();
+builder.Services.AddScoped<ReportShipmentDelay.Handler>();
 
 builder.Services.AddHealthChecks()
     .AddNpgSql(postgresConn, name: "postgresql", tags: ["ready"])
