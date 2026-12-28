@@ -7,6 +7,25 @@ public static class DatabaseInitializer
 {
     public const string DefaultTenantId = "global-athletics";
 
+    public static async Task ResetAndSeedAsync(IServiceProvider services, CancellationToken ct = default)
+    {
+        using var scope = services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AtpDbContext>();
+
+        await db.Database.ExecuteSqlRawAsync("""
+            TRUNCATE TABLE
+                stock_reservations,
+                margin_audit_logs,
+                disruption_sagas,
+                inbound_shipments,
+                channel_allocations,
+                inventory_positions
+            CASCADE;
+            """, ct);
+
+        await InitializeAndSeedAsync(services, ct);
+    }
+
     public static async Task InitializeAndSeedAsync(IServiceProvider services, CancellationToken ct = default)
     {
         using var scope = services.CreateScope();

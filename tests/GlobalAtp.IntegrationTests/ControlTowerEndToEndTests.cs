@@ -7,9 +7,13 @@ using Xunit;
 namespace GlobalAtp.IntegrationTests;
 
 public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
-    : IClassFixture<ControlTowerWebAppFactory>
+    : IClassFixture<ControlTowerWebAppFactory>, IAsyncLifetime
 {
     private readonly HttpClient _client = factory.CreateClient();
+
+    public Task InitializeAsync() => factory.ResetDatabaseAsync();
+
+    public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]
     public async Task HealthChecks_LiveAndReady_ReturnHealthy()
@@ -154,7 +158,7 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         {
             Content = JsonContent.Create(new
             {
-                delayDays = 30,
+                delayDays = 40,
                 reason = "Automated E2E Test Port Congestion"
             })
         };
@@ -671,6 +675,76 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
 
         Assert.True(totalReserved <= totalNetAtp,
             $"Cross-channel oversell! Reserved {totalReserved} > physical Net ATP {totalNetAtp}.");
+    }
+
+    [Fact]
+    public async Task MinorShipmentDelay_WithinOrderDeliveryWindow_DoesNotFalselyBreachOrReleaseStock()
+    {
+        // EMEA SHOE-VPR-001 has 850 on-hand (100 safety = 750 net) + ASN-ID-9002 (1000 units arriving in 6d, 3d lead time)
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(40))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        // Reserve 1,100 units (requires 750 on-hand + 350 from ASN-ID-9002)
+        var reserveReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "MINOR-DELAY-SAFE-01",
+                sku = "SHOE-VPR-001",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 1100,
+                type = "Hard",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        reserveReq.Headers.Add("Idempotency-Key", "minor-delay-safe-key-01");
+        var reserveRes = await _client.SendAsync(reserveReq);
+        Assert.Equal(HttpStatusCode.Created, reserveRes.StatusCode);
+
+        // Delay ASN-ID-9002 by 2 days (arrives day 8 + 3d lead = day 11, still 29 days before deliveryDate)
+        var delayReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-ID-9002/delay")
+        {
+            Content = JsonContent.Create(new
+            {
+                delayDays = 2,
+                reason = "Minor 48h Feeder Vessel Delay"
+            })
+        };
+        delayReq.Headers.Add("Idempotency-Key", "minor-delay-safe-delay-01");
+        var delayRes = await _client.SendAsync(delayReq);
+        Assert.Equal(HttpStatusCode.Accepted, delayRes.StatusCode);
+
+        var correlationId = (await delayRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("correlationId").GetString();
+
+        JsonElement sagaState = default;
+        var completed = false;
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            await Task.Delay(250);
+            var poll = await _client.GetAsync($"/api/disruptions/{correlationId}");
+            if (poll.StatusCode != HttpStatusCode.OK) continue;
+
+            sagaState = await poll.Content.ReadFromJsonAsync<JsonElement>();
+            var state = sagaState.GetProperty("currentState").GetString();
+            if (state is "Resolved" or "Escalated")
+            {
+                completed = true;
+                break;
+            }
+        }
+
+        Assert.True(completed, "Saga did not complete.");
+        Assert.Equal("Resolved", sagaState.GetProperty("currentState").GetString());
+        Assert.Equal(0, sagaState.GetProperty("breachedOrdersCount").GetInt32());
+        Assert.Equal(0, sagaState.GetProperty("reallocatedOrdersCount").GetInt32());
+
+        // Verify the 1,100 hard-reserved units were NOT falsely released back into ATP
+        var atpAfter = await _client.GetFromJsonAsync<JsonElement>(
+            $"/api/atp/SHOE-VPR-001?region=EMEA&channel=DTC&deliveryDate={deliveryDate}");
+        var emeaAfter = atpAfter.GetProperty("regions").EnumerateArray().First();
+        Assert.Equal(1100, emeaAfter.GetProperty("hardReservedQuantity").GetInt32());
     }
 
 }

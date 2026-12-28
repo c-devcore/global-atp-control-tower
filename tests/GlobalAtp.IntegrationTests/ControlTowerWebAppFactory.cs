@@ -1,4 +1,7 @@
+using GlobalAtp.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using StackExchange.Redis;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 using Testcontainers.Redis;
@@ -29,6 +32,18 @@ public sealed class ControlTowerWebAppFactory : WebApplicationFactory<Program>, 
 
     public Task UnpauseRedisAsync() => _redis.UnpauseAsync();
 
+    public async Task ResetDatabaseAsync()
+    {
+        await DatabaseInitializer.ResetAndSeedAsync(Services);
+
+        var redis = Services.GetRequiredService<IConnectionMultiplexer>();
+        foreach (var endpoint in redis.GetEndPoints())
+        {
+            var server = redis.GetServer(endpoint);
+            await server.FlushDatabaseAsync();
+        }
+    }
+
     public async Task InitializeAsync()
     {
         await Task.WhenAll(
@@ -37,13 +52,12 @@ public sealed class ControlTowerWebAppFactory : WebApplicationFactory<Program>, 
             _rabbitMq.StartAsync());
 
         Environment.SetEnvironmentVariable("ConnectionStrings__Postgres", _postgres.GetConnectionString());
-        Environment.SetEnvironmentVariable("ConnectionStrings__Redis", _redis.GetConnectionString());
+        Environment.SetEnvironmentVariable("ConnectionStrings__Redis", $"{_redis.GetConnectionString()},allowAdmin=true");
         Environment.SetEnvironmentVariable("ConnectionStrings__RabbitMq", _rabbitMq.GetConnectionString());
     }
 
     public new async Task DisposeAsync()
     {
-        // Stop the ASP.NET Core host & MassTransit bus BEFORE tearing down Docker containers
         await base.DisposeAsync();
 
         await Task.WhenAll(

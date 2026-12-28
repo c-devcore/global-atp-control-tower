@@ -115,7 +115,7 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
         // 3. Re-query tracked entities INSIDE the critical section to guarantee fresh RowVersion & ATP
         var shipment = await db.InboundShipments
             .FirstAsync(x => x.Id == shipmentLookup.Id, context.CancellationToken);
- 
+
         var allSkuPositions = await db.InventoryPositions
             .Include(x => x.ChannelAllocations)
             .Include(x => x.InboundShipments)
@@ -124,24 +124,31 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
 
         var primaryPosition = allSkuPositions.First(x => x.Id == shipment.InventoryPositionId);
 
+        // 4. Order by Earliest Due Date (RequestedDeliveryDate) so near-term commitments get first claim on supply
         var activeReservations = await db.StockReservations
             .Where(r => r.InventoryPositionId == primaryPosition.Id && r.Status == ReservationStatus.Active)
-            .OrderBy(r => r.CreatedAtUtc)
+            .OrderBy(r => r.RequestedDeliveryDate)
+            .ThenBy(r => r.CreatedAtUtc)
             .ToListAsync(context.CancellationToken);
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var reallocatedCount = 0;
         var breachedCount = 0;
         var revenueAtRisk = 0m;
-
-        var physicalUnprotected = Math.Max(0, primaryPosition.OnHandQuantity - primaryPosition.SafetyStockBuffer);
-        var cumulativeDemand = 0;
+        var cumulativeCommittedDemand = 0;
 
         foreach (var res in activeReservations)
         {
-            cumulativeDemand += res.Quantity;
-            if (cumulativeDemand <= physicalUnprotected)
+            // Evaluate total supply actually available by this specific order's requested delivery date
+            // (ReportShipmentDelay has already shifted the delayed ASN's EstimatedArrivalDate)
+            var supplyAvailableByDueDate = primaryPosition.CalculateGrossAvailablePool(res.RequestedDeliveryDate, today);
+
+            if (cumulativeCommittedDemand + res.Quantity <= supplyAvailableByDueDate)
+            {
+                // Still covered on time despite the shipment delay; keep reservation intact
+                cumulativeCommittedDemand += res.Quantity;
                 continue;
+            }
 
             var alternateDc = allSkuPositions
                 .Where(p => p.Id != primaryPosition.Id)
