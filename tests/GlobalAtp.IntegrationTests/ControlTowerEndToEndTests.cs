@@ -747,4 +747,45 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.Equal(1100, emeaAfter.GetProperty("hardReservedQuantity").GetInt32());
     }
 
+    [Fact]
+    public async Task Chaos_CancelledEarlyCallersDoNotBreakSingleFlightCoalescing()
+    {
+        var coldDeliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(55))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var kpisBefore = await _client.GetFromJsonAsync<JsonElement>("/api/observability/kpis");
+        var missesBefore = kpisBefore.GetProperty("kpis").GetProperty("atpCacheMisses").GetInt64();
+
+        // 1. Fire 25 callers that immediately cancel mid-flight
+        var cancelledTasks = Enumerable.Range(1, 25).Select(async _ =>
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2));
+            try
+            {
+                await _client.GetAsync($"/api/atp/SHOE-VPR-001?channel=DTC&deliveryDate={coldDeliveryDate}", cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected caller abort
+            }
+        }).ToList();
+
+        // 2. Immediately fire 50 healthy concurrent callers on the exact same cold key
+        var healthyTasks = Enumerable.Range(1, 50)
+            .Select(_ => _client.GetFromJsonAsync<JsonElement>(
+                $"/api/atp/SHOE-VPR-001?channel=DTC&deliveryDate={coldDeliveryDate}"))
+            .ToList();
+
+        await Task.WhenAll(cancelledTasks);
+        var healthyResults = await Task.WhenAll(healthyTasks);
+
+        var kpisAfter = await _client.GetFromJsonAsync<JsonElement>("/api/observability/kpis");
+        var missesAfter = kpisAfter.GetProperty("kpis").GetProperty("atpCacheMisses").GetInt64();
+
+        var dbQueriesExecuted = missesAfter - missesBefore;
+        Assert.True(dbQueriesExecuted <= 2,
+            $"Early caller cancellations broke single-flight coalescing! Executed {dbQueriesExecuted} DB queries instead of <= 2.");
+        Assert.Equal(50, healthyResults.Length);
+    }
+
 }
