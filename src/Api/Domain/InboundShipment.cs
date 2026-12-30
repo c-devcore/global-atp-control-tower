@@ -1,3 +1,5 @@
+using GlobalAtp.Api.Common;
+
 namespace GlobalAtp.Api.Domain;
 
 public sealed class InboundShipment
@@ -35,11 +37,29 @@ public sealed class InboundShipment
     public ShipmentStatus Status { get; private set; }
     public string? DelayReason { get; private set; }
 
-    public void ApplyDelay(int delayDays, string reason)
+    /// <summary>
+    /// Applies a total delay offset from OriginalArrivalDate monotonically.
+    /// Returns true if EstimatedArrivalDate slipped further out; false if duplicate/out-of-order.
+    /// </summary>
+    public Result<bool> ApplyDelay(int totalDelayDaysFromOriginal, string reason)
     {
-        EstimatedArrivalDate = EstimatedArrivalDate.AddDays(delayDays);
+        if (Status is ShipmentStatus.Arrived or ShipmentStatus.Cancelled)
+        {
+            return Result.Failure<bool>(new Error(
+                "Shipment.InvalidStateForDelay",
+                $"Cannot apply delay to shipment '{AsnNumber}' in terminal status '{Status}'."));
+        }
+
+        var candidateArrivalDate = OriginalArrivalDate.AddDays(totalDelayDaysFromOriginal);
+        if (candidateArrivalDate <= EstimatedArrivalDate)
+        {
+            // Duplicate or stale out-of-order delay notice; preserve the later ETA without compounding
+            return Result.Success(false);
+        }
+
+        EstimatedArrivalDate = candidateArrivalDate;
         Status = ShipmentStatus.Delayed;
         DelayReason = reason;
+        return Result.Success(true);
     }
 }
-

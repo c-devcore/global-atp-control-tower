@@ -87,20 +87,27 @@ public static class ReportShipmentDelay
             var shipment = await db.InboundShipments
                 .FirstAsync(s => s.Id == targetMeta.ShipmentId, ct);
 
-            shipment.ApplyDelay(request.DelayDays, request.Reason);
+            var delayResult = shipment.ApplyDelay(request.DelayDays, request.Reason);
+            if (delayResult.IsFailure)
+            {
+                return Result.Failure<ReportDelayAcceptedResponse>(delayResult.Error);
+            }
 
-            await publishEndpoint.Publish(new InboundShipmentDelayed(
-                CorrelationId: correlationId,
-                TenantId: tenantId,
-                AsnNumber: normalizedAsn,
-                DelayDays: request.DelayDays,
-                Reason: request.Reason,
-                OccurredAtUtc: DateTimeOffset.UtcNow), ct);
+            if (delayResult.Value)
+            {
+                await publishEndpoint.Publish(new InboundShipmentDelayed(
+                    CorrelationId: correlationId,
+                    TenantId: tenantId,
+                    AsnNumber: normalizedAsn,
+                    DelayDays: request.DelayDays,
+                    Reason: request.Reason,
+                    OccurredAtUtc: DateTimeOffset.UtcNow), ct);
 
-            await db.SaveChangesAsync(ct);
+                await db.SaveChangesAsync(ct);
 
-            // 4. Immediately invalidate Redis ATP cache so phantom in-transit units vanish synchronously
-            await cache.InvalidateSkuAsync(tenantId, targetMeta.Sku, ct);
+                // 4. Immediately invalidate Redis ATP cache so phantom in-transit units vanish synchronously
+                await cache.InvalidateSkuAsync(tenantId, targetMeta.Sku, ct);
+            }
 
             return new ReportDelayAcceptedResponse(
                 CorrelationId: correlationId,
@@ -136,6 +143,8 @@ public static class ReportShipmentDelay
             {
                 "Disruption.ContentionTimeout" =>
                     Results.Conflict(new { result.Error.Code, result.Error.Message }),
+                "Shipment.InvalidStateForDelay" =>
+                    Results.UnprocessableEntity(new { result.Error.Code, result.Error.Message }),
                 _ =>
                     Results.BadRequest(new { result.Error.Code, result.Error.Message })
             };
@@ -145,7 +154,8 @@ public static class ReportShipmentDelay
         .WithTags("Supply Disruption Saga")
         .Produces<ReportDelayAcceptedResponse>(StatusCodes.Status202Accepted)
         .Produces(StatusCodes.Status400BadRequest)
-        .Produces(StatusCodes.Status409Conflict);
+        .Produces(StatusCodes.Status409Conflict)
+        .Produces(StatusCodes.Status422UnprocessableEntity);
 
         app.MapGet("/api/disruptions/{correlationId:guid}", async (
             [FromRoute] Guid correlationId,

@@ -788,4 +788,46 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.Equal(50, healthyResults.Length);
     }
 
+    [Fact]
+    public async Task Chaos_OutOfOrderAndDuplicateCarrierDelaysWithDistinctKeys_DoNotCompoundEta()
+    {
+        // ASN-VN-9001 originally arrives in 3 days (+ 2d APAC lead time = day 5).
+        // With a 5-day delay, it arrives day 8 (+ 2d lead = day 10).
+        // If delays compounded (5 + 5 + 2 = 12d), it would arrive day 15 (+ 2d = day 17) and miss day 12 delivery!
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(12))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        // 1. Carrier sends 5-day delay webhook
+        var delay1 = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-VN-9001/delay")
+        {
+            Content = JsonContent.Create(new { delayDays = 5, reason = "Carrier EDI Update #1" })
+        };
+        delay1.Headers.Add("Idempotency-Key", "edi-distinct-key-01");
+        Assert.Equal(HttpStatusCode.Accepted, (await _client.SendAsync(delay1)).StatusCode);
+
+        // 2. Carrier retries same 5-day delay with a brand-new Idempotency-Key
+        var delay2 = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-VN-9001/delay")
+        {
+            Content = JsonContent.Create(new { delayDays = 5, reason = "Carrier EDI Retry #2" })
+        };
+        delay2.Headers.Add("Idempotency-Key", "edi-distinct-key-02");
+        Assert.Equal(HttpStatusCode.Accepted, (await _client.SendAsync(delay2)).StatusCode);
+
+        // 3. Stale out-of-order 2-day delay notice arrives later
+        var delay3 = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-VN-9001/delay")
+        {
+            Content = JsonContent.Create(new { delayDays = 2, reason = "Out-of-order earlier EDI notice" })
+        };
+        delay3.Headers.Add("Idempotency-Key", "edi-distinct-key-03");
+        Assert.Equal(HttpStatusCode.Accepted, (await _client.SendAsync(delay3)).StatusCode);
+
+        // 4. Verify APAC eligibleInTransitQuantity is STILL 600 (not wiped out by additive compounding)
+        var atpJson = await _client.GetFromJsonAsync<JsonElement>(
+            $"/api/atp/SHOE-VPR-001?region=APAC&channel=DTC&deliveryDate={deliveryDate}");
+        var apacRegion = atpJson.GetProperty("regions").EnumerateArray().First();
+
+        Assert.Equal(600, apacRegion.GetProperty("eligibleInTransitQuantity").GetInt32());
+        Assert.Equal(0, apacRegion.GetProperty("excludedLateInTransitQuantity").GetInt32());
+    }
+
 }
