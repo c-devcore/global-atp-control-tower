@@ -8,7 +8,8 @@ public sealed class StockReservation
         Guid id,
         string tenantId,
         Guid inventoryPositionId,
-        string orderReference,
+        string parentOrderReference,
+        int legNumber,
         string sku,
         Region region,
         SalesChannel channel,
@@ -17,10 +18,17 @@ public sealed class StockReservation
         DateOnly requestedDeliveryDate,
         decimal estimatedMarginUsd)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(parentOrderReference);
+        ArgumentOutOfRangeException.ThrowIfLessThan(legNumber, 1);
+
         Id = id;
         TenantId = tenantId;
         InventoryPositionId = inventoryPositionId;
-        OrderReference = orderReference;
+        ParentOrderReference = parentOrderReference;
+        LegNumber = legNumber;
+        OrderReference = legNumber == 1
+            ? parentOrderReference
+            : $"{parentOrderReference}-LEG{legNumber}";
         Sku = sku;
         Region = region;
         Channel = channel;
@@ -35,6 +43,8 @@ public sealed class StockReservation
     public Guid Id { get; private set; }
     public string TenantId { get; private set; } = string.Empty;
     public Guid InventoryPositionId { get; private set; }
+    public string ParentOrderReference { get; private set; } = string.Empty;
+    public int LegNumber { get; private set; }
     public string OrderReference { get; private set; } = string.Empty;
     public string Sku { get; private set; } = string.Empty;
     public Region Region { get; private set; }
@@ -47,10 +57,24 @@ public sealed class StockReservation
     public DateTimeOffset CreatedAtUtc { get; private set; }
 
     public void MarkBreached() => Status = ReservationStatus.Breached;
-    public void ReallocateTo(Guid newInventoryPositionId, Region newRegion)
+
+    public void ReallocateTo(
+        Guid newInventoryPositionId,
+        Region newRegion,
+        int newQuantity,
+        decimal newEstimatedMarginUsd,
+        int? newLegNumber = null)
     {
         InventoryPositionId = newInventoryPositionId;
         Region = newRegion;
+        Quantity = newQuantity;
+        EstimatedMarginUsd = newEstimatedMarginUsd;
+        if (newLegNumber.HasValue)
+        {
+            LegNumber = newLegNumber.Value;
+            OrderReference = newLegNumber.Value == 1
+                ? ParentOrderReference
+                : $"{ParentOrderReference}-LEG{newLegNumber.Value}";
+        }
     }
 }
-

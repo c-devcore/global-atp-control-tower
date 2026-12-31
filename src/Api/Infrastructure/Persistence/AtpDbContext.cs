@@ -75,14 +75,16 @@ public sealed class AtpDbContext(DbContextOptions<AtpDbContext> options) : DbCon
             builder.ToTable("stock_reservations");
             builder.HasKey(x => x.Id);
             builder.Property(x => x.TenantId).HasMaxLength(64).IsRequired();
-            builder.Property(x => x.OrderReference).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.ParentOrderReference).HasMaxLength(64).IsRequired();
+            builder.Property(x => x.LegNumber).IsRequired();
+            builder.Property(x => x.OrderReference).HasMaxLength(80).IsRequired();
             builder.Property(x => x.Sku).HasMaxLength(64).IsRequired();
             builder.Property(x => x.Region).HasConversion<string>().HasMaxLength(16);
             builder.Property(x => x.Channel).HasConversion<string>().HasMaxLength(32);
             builder.Property(x => x.Type).HasConversion<string>().HasMaxLength(16);
             builder.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
             builder.Property(x => x.EstimatedMarginUsd).HasPrecision(18, 2);
-            builder.HasIndex(x => new { x.TenantId, x.OrderReference }).IsUnique();
+            builder.HasIndex(x => new { x.TenantId, x.ParentOrderReference, x.LegNumber }).IsUnique();
         });
 
         modelBuilder.Entity<MarginAuditLog>(builder =>

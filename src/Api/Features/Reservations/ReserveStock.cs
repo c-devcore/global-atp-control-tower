@@ -69,7 +69,7 @@ public static class ReserveStock
 
             var alreadyReserved = await db.StockReservations
                 .AsNoTracking()
-                .AnyAsync(x => x.TenantId == tenantId && x.OrderReference == normalizedOrderRef, ct);
+                .AnyAsync(x => x.TenantId == tenantId && x.ParentOrderReference == normalizedOrderRef, ct);
 
             if (alreadyReserved)
             {
@@ -110,6 +110,7 @@ public static class ReserveStock
                 tenantId,
                 position.Id,
                 normalizedOrderRef,
+                legNumber: 1,
                 normalizedSku,
                 request.Region,
                 request.Channel,

@@ -78,11 +78,9 @@ public static class AllocateOrder
                     new Error("Allocation.ContentionTimeout", "High global contention on SKU; please retry.")), null);
             }
 
-            // ---> NEW CHANGE 1: Reject duplicate OrderReference (exact or multi-leg prefix) <---
             var alreadyAllocated = await db.StockReservations
                 .AsNoTracking()
-                .AnyAsync(x => x.TenantId == tenantId &&
-                    (x.OrderReference == normalizedOrderRef || x.OrderReference.StartsWith(normalizedOrderRef + "-LEG")), ct);
+                .AnyAsync(x => x.TenantId == tenantId && x.ParentOrderReference == normalizedOrderRef, ct);
 
             if (alreadyAllocated)
             {
@@ -174,7 +172,8 @@ public static class AllocateOrder
                     Guid.NewGuid(),
                     tenantId,
                     pos.Id,
-                    legRef,
+                    normalizedOrderRef,
+                    legNumber: index + 1,
                     normalizedSku,
                     pos.Region,
                     request.Channel,

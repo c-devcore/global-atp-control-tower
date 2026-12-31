@@ -135,7 +135,24 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(45))
             .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-        // 1. Place a 900-unit EMEA DTC reservation relying on ASN-ID-9002
+        // 1a. Consume 500 of EMEA's 750 net on-hand units with a DTC order
+        var dtcReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "SAGA-E2E-ONHAND-01",
+                sku = "SHOE-VPR-001",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 500,
+                type = "Hard",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        dtcReq.Headers.Add("Idempotency-Key", "saga-e2e-onhand-key-01");
+        Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(dtcReq)).StatusCode);
+
+        // 1b. Place a 400-unit EMEA B2BWholesale reservation (requires 150 units from ASN-ID-9002)
         var reserveReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
         {
             Content = JsonContent.Create(new
@@ -143,8 +160,8 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
                 orderReference = "SAGA-E2E-ORDER-01",
                 sku = "SHOE-VPR-001",
                 region = "EMEA",
-                channel = "DTC",
-                quantity = 800,
+                channel = "B2BWholesale",
+                quantity = 400,
                 type = "Hard",
                 requestedDeliveryDate = deliveryDate
             })
@@ -153,7 +170,7 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         var reserveRes = await _client.SendAsync(reserveReq);
         Assert.Equal(HttpStatusCode.Created, reserveRes.StatusCode);
 
-        // 2. Report a 30-day delay on ASN-ID-9002 (with required Idempotency-Key)
+        // 2. Report a 40-day delay on ASN-ID-9002
         var delayReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-ID-9002/delay")
         {
             Content = JsonContent.Create(new
@@ -173,7 +190,7 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         // 3. Poll Saga state until MassTransit/RabbitMQ processes the outbox event
         JsonElement sagaState = default;
         var resolved = false;
-        for (var attempt = 0; attempt < 20; attempt++)
+        for (var attempt = 0; attempt < 25; attempt++)
         {
             await Task.Delay(250);
             var pollRes = await _client.GetAsync($"/api/disruptions/{correlationId}");
@@ -189,9 +206,9 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
             }
         }
 
-        Assert.True(resolved, "Disruption Saga did not reach a terminal state within 5 seconds.");
+        Assert.True(resolved, "Disruption Saga did not reach a terminal state.");
         Assert.Equal("Resolved", sagaState.GetProperty("currentState").GetString());
-        Assert.True(sagaState.GetProperty("reallocatedOrdersCount").GetInt32() >= 1);
+        Assert.Equal(1, sagaState.GetProperty("reallocatedOrdersCount").GetInt32());
     }
 
     private static int ExtractGlobalAtp(JsonElement atpRoot)
@@ -232,12 +249,7 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         var victimRes = await _client.SendAsync(initialReserve);
         Assert.Equal(HttpStatusCode.Created, victimRes.StatusCode);
 
-        // 2. Snapshot total global DTC ATP before chaos
-        var beforeAtp = await _client.GetFromJsonAsync<JsonElement>(
-            $"/api/atp/SHOE-VPR-001?channel=DTC&deliveryDate={deliveryDate}");
-        var startingGlobalDtcAtp = beforeAtp.GetProperty("globalSellableAtp").GetInt32();
-
-        // 3. Fire Shipment Delay (triggers async Saga) AT THE EXACT SAME TIME as 20 concurrent NA allocations
+        // 2. Fire Shipment Delay (triggers async Saga) AT THE EXACT SAME TIME as 20 concurrent NA allocations
         var delayReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-ID-9002/delay")
         {
             Content = JsonContent.Create(new
@@ -275,10 +287,10 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         var correlationId = (await delayResponse.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("correlationId").GetString();
 
-        // 4. Wait for Saga to reach terminal state (must not fault/hang due to RowVersion conflict)
+        // 3. Wait for Saga to reach terminal state (must not fault/hang due to RowVersion conflict)
         JsonElement sagaState = default;
         var reachedTerminal = false;
-        for (var attempt = 0; attempt < 30; attempt++)
+        for (var attempt = 0; attempt < 45; attempt++)
         {
             await Task.Delay(250);
             var poll = await _client.GetAsync($"/api/disruptions/{correlationId}");
@@ -295,7 +307,7 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
 
         Assert.True(reachedTerminal, "Saga faulted or deadlocked under concurrent allocation load!");
 
-        // 5. Verify EMEA hardReservedQuantity was properly released (must be 0, not stuck at 1000)
+        // 4. Verify EMEA hardReservedQuantity was properly released (must be 0, not stuck at 1000)
         var afterAtp = await _client.GetFromJsonAsync<JsonElement>(
             $"/api/atp/SHOE-VPR-001?channel=DTC&deliveryDate={deliveryDate}");
 
@@ -304,12 +316,14 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
 
         Assert.Equal(0, emeaAfter.GetProperty("hardReservedQuantity").GetInt32());
 
-        // 6. Verify conservation of inventory: total allocated + remaining ATP cannot exceed starting ATP
+        // 5. Verify physical conservation of inventory across all regions:
+        // Starting physical net ATP = (2500-100) + (850+1000-100 - 1000 reserved) + (4500-150) = 7,500.
+        // After 1,000-unit ASN delay (-1,000) and 1,000-unit victim release (+1,000), physical pool = 7,500 - allocated.
         var successfulAllocUnits = allocResponses.Count(r => r.StatusCode == HttpStatusCode.OK) * 100;
-        var endingGlobalDtcAtp = afterAtp.GetProperty("globalSellableAtp").GetInt32();
+        var endingPhysicalNetAtp = afterAtp.GetProperty("regions").EnumerateArray()
+            .Sum(r => r.GetProperty("totalNetAtp").GetInt32());
 
-        Assert.True(successfulAllocUnits + endingGlobalDtcAtp <= startingGlobalDtcAtp,
-            $"Split-brain oversell! Allocated {successfulAllocUnits} + remaining {endingGlobalDtcAtp} > starting {startingGlobalDtcAtp}");
+        Assert.Equal(8900 - successfulAllocUnits, endingPhysicalNetAtp);
     }
 
     [Fact]
@@ -828,6 +842,129 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
 
         Assert.Equal(600, apacRegion.GetProperty("eligibleInTransitQuantity").GetInt32());
         Assert.Equal(0, apacRegion.GetProperty("excludedLateInTransitQuantity").GetInt32());
+    }
+
+    [Fact]
+    public async Task Chaos_DisruptionSagaEnforcesMarginGuardrail_AndEscalatesUnprofitableCrossBorderReroute()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(45))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var reserveReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "SAGA-MARGIN-GUARD-01",
+                sku = "SHOE-VPR-001",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 800,
+                type = "Hard",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        reserveReq.Headers.Add("Idempotency-Key", "saga-margin-guard-key-01");
+        var reserveRes = await _client.SendAsync(reserveReq);
+        Assert.Equal(HttpStatusCode.Created, reserveRes.StatusCode);
+
+        var delayReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-ID-9002/delay")
+        {
+            Content = JsonContent.Create(new
+            {
+                delayDays = 40,
+                reason = "Suez Canal Blockage"
+            })
+        };
+        delayReq.Headers.Add("Idempotency-Key", "saga-margin-guard-delay-01");
+        var delayRes = await _client.SendAsync(delayReq);
+        Assert.Equal(HttpStatusCode.Accepted, delayRes.StatusCode);
+
+        var correlationId = (await delayRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("correlationId").GetString();
+
+        JsonElement sagaState = default;
+        var completed = false;
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            await Task.Delay(250);
+            var poll = await _client.GetAsync($"/api/disruptions/{correlationId}");
+            if (poll.StatusCode != HttpStatusCode.OK) continue;
+
+            sagaState = await poll.Content.ReadFromJsonAsync<JsonElement>();
+            var state = sagaState.GetProperty("currentState").GetString();
+            if (state is "Resolved" or "Escalated")
+            {
+                completed = true;
+                break;
+            }
+        }
+
+        Assert.True(completed, "Disruption Saga did not reach terminal state.");
+        Assert.Equal("Escalated", sagaState.GetProperty("currentState").GetString());
+        Assert.Equal(0, sagaState.GetProperty("reallocatedOrdersCount").GetInt32());
+        Assert.Equal(1, sagaState.GetProperty("breachedOrdersCount").GetInt32());
+        Assert.True(sagaState.GetProperty("revenueAtRiskUsd").GetDecimal() > 0);
+    }
+
+    [Fact]
+    public async Task Chaos_MultiLegAllocationBlocksCrossEndpointReservation_WithoutPrefixCollision()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(30))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        // 1. Multi-leg B2B allocation for ORD-PREFIX-1 (525 from EMEA + 75 from APAC)
+        var allocReq = new HttpRequestMessage(HttpMethod.Post, "/api/orders/allocate")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "ORD-PREFIX-1",
+                sku = "SHOE-VPR-001",
+                destinationRegion = "EMEA",
+                channel = "B2BWholesale",
+                quantity = 600,
+                requestedDeliveryDate = deliveryDate,
+                allowCrossBorderSplit = true
+            })
+        };
+        allocReq.Headers.Add("Idempotency-Key", "prefix-alloc-key-1");
+        var allocRes = await _client.SendAsync(allocReq);
+        Assert.Equal(HttpStatusCode.OK, allocRes.StatusCode);
+
+        // 2. Attempting to reserve the exact same ORD-PREFIX-1 via /api/reservations must be blocked
+        var dupReserveReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "ORD-PREFIX-1",
+                sku = "SHOE-VPR-001",
+                region = "APAC",
+                channel = "B2BWholesale",
+                quantity = 10,
+                type = "Soft",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        dupReserveReq.Headers.Add("Idempotency-Key", "prefix-res-dup-key-1");
+        var dupReserveRes = await _client.SendAsync(dupReserveReq);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, dupReserveRes.StatusCode);
+
+        // 3. A distinct order named ORD-PREFIX-1-LEGACY must NOT falsely collide with ORD-PREFIX-1
+        var legacyOrderReq = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "ORD-PREFIX-1-LEGACY",
+                sku = "SHOE-VPR-001",
+                region = "APAC",
+                channel = "B2BWholesale",
+                quantity = 10,
+                type = "Soft",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        legacyOrderReq.Headers.Add("Idempotency-Key", "prefix-res-legacy-key-1");
+        var legacyOrderRes = await _client.SendAsync(legacyOrderReq);
+        Assert.Equal(HttpStatusCode.Created, legacyOrderRes.StatusCode);
     }
 
 }

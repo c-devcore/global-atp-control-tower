@@ -13,14 +13,12 @@ public static class DatabaseInitializer
         var db = scope.ServiceProvider.GetRequiredService<AtpDbContext>();
 
         await db.Database.ExecuteSqlRawAsync("""
-            TRUNCATE TABLE
-                stock_reservations,
-                margin_audit_logs,
-                disruption_sagas,
-                inbound_shipments,
-                channel_allocations,
-                inventory_positions
-            CASCADE;
+            DELETE FROM stock_reservations;
+            DELETE FROM margin_audit_logs;
+            DELETE FROM disruption_sagas;
+            DELETE FROM inbound_shipments;
+            DELETE FROM channel_allocations;
+            DELETE FROM inventory_positions;
             """, ct);
 
         await InitializeAndSeedAsync(services, ct);

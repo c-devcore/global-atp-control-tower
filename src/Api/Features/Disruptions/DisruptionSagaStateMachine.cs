@@ -34,20 +34,8 @@ public sealed class DisruptionSagaStateMachine : MassTransitStateMachine<Disrupt
                 })
                 .Activity(x => x.OfType<EvaluateDisruptionMitigationActivity>())
                 .IfElse(ctx => ctx.Saga.BreachedOrdersCount > 0,
-                    escalate => escalate
-                        .PublishAsync(ctx => ctx.Init<ExecutiveEscalationRaised>(new
-                        {
-                            ctx.Saga.CorrelationId,
-                            ctx.Saga.TenantId,
-                            ctx.Saga.AsnNumber,
-                            ctx.Saga.Sku,
-                            ctx.Saga.BreachedOrdersCount,
-                            ctx.Saga.RevenueAtRiskUsd,
-                            EscalationMessage = $"SLA breach on {ctx.Saga.BreachedOrdersCount} order(s) (${ctx.Saga.RevenueAtRiskUsd:N2} revenue at risk) due to {ctx.Saga.AsnNumber} delay."
-                        }))
-                        .TransitionTo(Escalated),
-                    resolve => resolve
-                        .TransitionTo(Resolved)));
+                    escalate => escalate.TransitionTo(Escalated),
+                    resolve => resolve.TransitionTo(Resolved)));
 
         // Safely ignore duplicate redeliveries once the saga has already reached a terminal state
         During(Resolved, Escalated, Faulted,
@@ -123,6 +111,7 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
             .ToListAsync(context.CancellationToken);
 
         var primaryPosition = allSkuPositions.First(x => x.Id == shipment.InventoryPositionId);
+        var alternatePositions = allSkuPositions.Where(p => p.Id != primaryPosition.Id).ToList();
 
         // 4. Order by Earliest Due Date (RequestedDeliveryDate) so near-term commitments get first claim on supply
         var activeReservations = await db.StockReservations
@@ -150,22 +139,96 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
                 continue;
             }
 
-            var alternateDc = allSkuPositions
-                .Where(p => p.Id != primaryPosition.Id)
-                .FirstOrDefault(p => p.CalculateChannelAtp(res.Channel, res.RequestedDeliveryDate, today) >= res.Quantity);
-
-            if (alternateDc is not null)
+            if (alternatePositions.Count > 0)
             {
-                var reserveResult = alternateDc.Reserve(
-                    res.Channel, res.Quantity, res.Type, res.RequestedDeliveryDate, today);
+                var routingEval = MarginRoutingEngine.Evaluate(
+                    alternatePositions,
+                    res.Region,
+                    res.Channel,
+                    res.Quantity,
+                    allowCrossBorderSplit: true,
+                    res.RequestedDeliveryDate,
+                    today);
 
-                if (reserveResult.IsSuccess)
+                db.MarginAuditLogs.Add(new MarginAuditLog(
+                    Guid.NewGuid(),
+                    primaryPosition.TenantId,
+                    res.ParentOrderReference,
+                    primaryPosition.Sku,
+                    res.Region,
+                    res.Channel,
+                    res.Quantity,
+                    routingEval.Outcome,
+                    routingEval.GrossMarginBeforeShippingUsd,
+                    routingEval.TotalShippingCostUsd,
+                    routingEval.NetMarginPercent,
+                    routingEval.MarginSavedUsd,
+                    $"[Disruption Reroute {shipment.AsnNumber}] {routingEval.Rationale}"));
+
+                if (routingEval.IsApproved)
                 {
-                    // Release phantom reservation from disrupted primary DC
-                    primaryPosition.ReleaseReservation(res.Channel, res.Type, res.Quantity);
-                    res.ReallocateTo(alternateDc.Id, alternateDc.Region);
-                    reallocatedCount++;
-                    continue;
+                    var allLegsReserved = true;
+                    foreach (var leg in routingEval.Legs)
+                    {
+                        var targetDc = alternatePositions.First(p => p.Id == leg.InventoryPositionId);
+                        var legReserve = targetDc.Reserve(
+                            res.Channel, leg.AllocatedQuantity, res.Type, res.RequestedDeliveryDate, today);
+
+                        if (legReserve.IsFailure)
+                        {
+                            allLegsReserved = false;
+                            break;
+                        }
+                    }
+
+                    if (allLegsReserved)
+                    {
+                        primaryPosition.ReleaseReservation(res.Channel, res.Type, res.Quantity);
+
+                        var firstLeg = routingEval.Legs[0];
+                        var firstDc = alternatePositions.First(p => p.Id == firstLeg.InventoryPositionId);
+                        var firstLegMargin = Math.Round(
+                            (firstDc.UnitGrossMarginUsd - firstLeg.UnitShippingCostUsd) * firstLeg.AllocatedQuantity, 2);
+
+                        var maxExistingLeg = activeReservations
+                            .Where(r => r.ParentOrderReference == res.ParentOrderReference)
+                            .Max(r => r.LegNumber);
+
+                        res.ReallocateTo(
+                            firstDc.Id,
+                            firstDc.Region,
+                            firstLeg.AllocatedQuantity,
+                            firstLegMargin);
+
+                        for (var i = 1; i < routingEval.Legs.Count; i++)
+                        {
+                            var extraLeg = routingEval.Legs[i];
+                            var extraDc = alternatePositions.First(p => p.Id == extraLeg.InventoryPositionId);
+                            var extraMargin = Math.Round(
+                                (extraDc.UnitGrossMarginUsd - extraLeg.UnitShippingCostUsd) * extraLeg.AllocatedQuantity, 2);
+
+                            db.StockReservations.Add(new StockReservation(
+                                Guid.NewGuid(),
+                                primaryPosition.TenantId,
+                                extraDc.Id,
+                                res.ParentOrderReference,
+                                legNumber: maxExistingLeg + i,
+                                primaryPosition.Sku,
+                                extraDc.Region,
+                                res.Channel,
+                                extraLeg.AllocatedQuantity,
+                                res.Type,
+                                res.RequestedDeliveryDate,
+                                extraMargin));
+                        }
+
+                        reallocatedCount++;
+                        continue;
+                    }
+                }
+                else if (routingEval.MarginSavedUsd > 0)
+                {
+                    ControlTowerTelemetry.RecordMarginBlocked(primaryPosition.Sku, routingEval.MarginSavedUsd);
                 }
             }
 
@@ -175,10 +238,6 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
             revenueAtRisk += primaryPosition.UnitRetailPriceUsd * res.Quantity;
         }
 
-        await db.SaveChangesAsync(context.CancellationToken);
-        ControlTowerTelemetry.RecordDisruptionMitigated(primaryPosition.Sku, reallocatedCount, breachedCount);
-        await cache.InvalidateSkuAsync(primaryPosition.TenantId, primaryPosition.Sku, context.CancellationToken);
-
         context.Saga.Sku = primaryPosition.Sku;
         context.Saga.AffectedUnits = shipment.Quantity;
         context.Saga.ReallocatedOrdersCount = reallocatedCount;
@@ -187,7 +246,24 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
         context.Saga.MitigationSummary = $"ASN {shipment.AsnNumber} delayed by {msg.DelayDays}d ({shipment.Quantity} units). Reallocated: {reallocatedCount} order(s), SLA Breaches: {breachedCount} order(s).";
         context.Saga.CompletedAtUtc = DateTimeOffset.UtcNow;
 
+        if (breachedCount > 0)
+        {
+            await context.Publish(new ExecutiveEscalationRaised(
+                CorrelationId: context.Saga.CorrelationId,
+                TenantId: context.Saga.TenantId,
+                AsnNumber: context.Saga.AsnNumber,
+                Sku: context.Saga.Sku,
+                BreachedOrdersCount: breachedCount,
+                RevenueAtRiskUsd: context.Saga.RevenueAtRiskUsd,
+                EscalationMessage: $"SLA breach on {breachedCount} order(s) (${context.Saga.RevenueAtRiskUsd:N2} revenue at risk) due to {context.Saga.AsnNumber} delay."),
+                context.CancellationToken);
+        }
+
         await next.Execute(context);
+        
+        ControlTowerTelemetry.RecordDisruptionMitigated(primaryPosition.Sku, reallocatedCount, breachedCount);
+        await cache.InvalidateSkuAsync(primaryPosition.TenantId, primaryPosition.Sku, context.CancellationToken);
+
     }
 
     public Task Faulted<TException>(
