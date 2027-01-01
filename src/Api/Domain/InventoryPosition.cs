@@ -74,9 +74,19 @@ public sealed class InventoryPosition
         var latestArrivalCutoff = requestedDeliveryDate.AddDays(-RegionalLeadTimeDays);
 
         return _inboundShipments
-            .Where(s => s.Status != ShipmentStatus.Cancelled
+            .Where(s => s.Status is ShipmentStatus.ConfirmedInTransit or ShipmentStatus.Delayed
                      && s.EstimatedArrivalDate >= asOfDate
                      && s.EstimatedArrivalDate <= latestArrivalCutoff)
+            .Sum(s => s.Quantity);
+    }
+
+    public int GetExcludedLateInTransitQuantity(DateOnly requestedDeliveryDate, DateOnly asOfDate)
+    {
+        var latestArrivalCutoff = requestedDeliveryDate.AddDays(-RegionalLeadTimeDays);
+
+        return _inboundShipments
+            .Where(s => s.Status is ShipmentStatus.ConfirmedInTransit or ShipmentStatus.Delayed
+                     && (s.EstimatedArrivalDate < asOfDate || s.EstimatedArrivalDate > latestArrivalCutoff))
             .Sum(s => s.Quantity);
     }
 
@@ -165,24 +175,11 @@ public sealed class InventoryPosition
             clone.AddChannelAllocation(alloc.Clone());
 
         foreach (var shipment in _inboundShipments)
-        {
-            var shipmentClone = new InboundShipment(
-                shipment.Id,
-                shipment.InventoryPositionId,
-                shipment.AsnNumber,
-                shipment.SupplierFactoryCode,
-                shipment.TransportMode,
-                shipment.Quantity,
-                shipment.EstimatedArrivalDate);
-
-            if (shipment.Status == ShipmentStatus.Delayed)
-                shipmentClone.ApplyDelay(0, shipment.DelayReason ?? "Simulated delay");
-
-            clone.AddInboundShipment(shipmentClone);
-        }
+            clone.AddInboundShipment(shipment.Clone());
 
         return clone;
     }
+
 
     public void ReleaseReservation(SalesChannel channel, ReservationType type, int quantity)
     {

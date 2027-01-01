@@ -18,6 +18,7 @@ public static class ControlTowerTelemetry
     private static long _ordersMarginBlocked;
     private static double _totalMarginSavedUsd;
     private static long _disruptionsMitigated;
+    private static long _concurrencyConflicts;
 
     public static readonly Counter<long> AtpCacheHitsCounter =
         Meter.CreateCounter<long>("atp.cache.hits", description: "Number of Global ATP Redis cache hits");
@@ -40,13 +41,16 @@ public static class ControlTowerTelemetry
     public static readonly Counter<long> DisruptionsMitigatedCounter =
         Meter.CreateCounter<long>("atp.disruptions.mitigated", description: "Number of supply disruption sagas processed");
 
-        public static readonly Counter<long> ConcurrencyConflictsCounter =
+    public static readonly Counter<long> ConcurrencyConflictsCounter =
         Meter.CreateCounter<long>("atp.concurrency.conflicts", description: "Number of concurrency, lock contention, or unique constraint conflicts");
 
-    public static void RecordConcurrencyConflict(string operation, string reason) =>
+    public static void RecordConcurrencyConflict(string operation, string reason)
+    {
+        Interlocked.Increment(ref _concurrencyConflicts);
         ConcurrencyConflictsCounter.Add(1,
             new KeyValuePair<string, object?>("operation", operation),
             new KeyValuePair<string, object?>("reason", reason));
+    }
 
     public static void RecordCacheHit(string sku)
     {
@@ -108,7 +112,8 @@ public static class ControlTowerTelemetry
             OrdersAllocated = Interlocked.Read(ref _ordersAllocated),
             OrdersMarginBlocked = Interlocked.Read(ref _ordersMarginBlocked),
             TotalMarginSavedUsd = Math.Round(Volatile.Read(ref _totalMarginSavedUsd), 2),
-            DisruptionsMitigated = Interlocked.Read(ref _disruptionsMitigated)
+            DisruptionsMitigated = Interlocked.Read(ref _disruptionsMitigated),
+            ConcurrencyConflicts = Interlocked.Read(ref _concurrencyConflicts)
         }
     };
 

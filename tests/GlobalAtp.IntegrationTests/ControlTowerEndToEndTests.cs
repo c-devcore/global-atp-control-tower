@@ -967,4 +967,97 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.Equal(HttpStatusCode.Created, legacyOrderRes.StatusCode);
     }
 
+    [Fact]
+    public async Task Chaos_MultiLegSplitOrder_ReroutesDisruptedLegWithoutLegNumberCollision()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(45))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        // 1. Allocate 600 B2BWholesale units in EMEA (splits 525 from EMEA + 75 from APAC as LEG2)
+        var allocReq = new HttpRequestMessage(HttpMethod.Post, "/api/orders/allocate")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "MULTI-LEG-SAGA-01",
+                sku = "SHOE-VPR-001",
+                destinationRegion = "EMEA",
+                channel = "B2BWholesale",
+                quantity = 600,
+                requestedDeliveryDate = deliveryDate,
+                allowCrossBorderSplit = true
+            })
+        };
+        allocReq.Headers.Add("Idempotency-Key", "multi-leg-saga-alloc-01");
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(allocReq)).StatusCode);
+
+        // 2. Consume remaining EMEA B2B pool so Leg 1 (525 units) becomes exposed when ASN-ID-9002 delays
+        var delayReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-ID-9002/delay")
+        {
+            Content = JsonContent.Create(new
+            {
+                delayDays = 40,
+                reason = "Multi-leg collision regression test"
+            })
+        };
+        delayReq.Headers.Add("Idempotency-Key", "multi-leg-saga-delay-01");
+        var delayRes = await _client.SendAsync(delayReq);
+        Assert.Equal(HttpStatusCode.Accepted, delayRes.StatusCode);
+
+        var correlationId = (await delayRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("correlationId").GetString();
+
+        JsonElement sagaState = default;
+        var completed = false;
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            await Task.Delay(250);
+            var poll = await _client.GetAsync($"/api/disruptions/{correlationId}");
+            if (poll.StatusCode != HttpStatusCode.OK) continue;
+
+            sagaState = await poll.Content.ReadFromJsonAsync<JsonElement>();
+            var state = sagaState.GetProperty("currentState").GetString();
+            if (state is "Resolved" or "Escalated")
+            {
+                completed = true;
+                break;
+            }
+        }
+
+        Assert.True(completed, "Multi-leg Disruption Saga faulted or stalled.");
+        Assert.Equal("Resolved", sagaState.GetProperty("currentState").GetString());
+    }
+
+    [Fact]
+    public async Task WhatIfSimulation_OnAlreadyDelayedShipment_PreservesOriginalArrivalOffset()
+    {
+        // ASN-VN-9001 arrives Day 3 + 2d lead = Day 5.
+        // Apply a real 3-day delay -> arrives Day 6 + 2d lead = Day 8.
+        var delayReq = new HttpRequestMessage(HttpMethod.Post, "/api/shipments/ASN-VN-9001/delay")
+        {
+            Content = JsonContent.Create(new { delayDays = 3, reason = "Initial real delay" })
+        };
+        delayReq.Headers.Add("Idempotency-Key", "sim-offset-real-delay-01");
+        Assert.Equal(HttpStatusCode.Accepted, (await _client.SendAsync(delayReq)).StatusCode);
+
+        // Simulate +4 additional days -> total 7d delay -> arrives Day 10 + 2d lead = Day 12.
+        // For delivery on Day 12, those 600 units must STILL be eligible!
+        var deliveryOnDay12 = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(12))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var simRes = await _client.PostAsJsonAsync("/api/simulations/what-if", new
+        {
+            sku = "SHOE-VPR-001",
+            targetChannel = "DTC",
+            requestedDeliveryDate = deliveryOnDay12,
+            shipmentDelays = new[] { new { asnNumber = "ASN-VN-9001", additionalDelayDays = 4 } }
+        });
+
+        Assert.Equal(HttpStatusCode.OK, simRes.StatusCode);
+        var simBody = await simRes.Content.ReadFromJsonAsync<JsonElement>();
+        var apacSim = simBody.GetProperty("regionalBreakdown").EnumerateArray()
+            .First(r => r.GetProperty("region").GetString() == "APAC");
+
+        Assert.Equal(0, apacSim.GetProperty("deltaUnits").GetInt32());
+    }
+
 }

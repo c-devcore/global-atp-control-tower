@@ -48,12 +48,12 @@ Global footwear and apparel brands operate high-velocity Direct-to-Consumer (DTC
 * **US-2.2:** *As a Regional Logistics Manager, I want the routing engine to reject or flag cross-border split shipments when shipping cost exceeds item gross margin.*
   * **Acceptance Criteria:**
     * Calculates `NetOrderMargin = ItemMargin - EstimatedShippingCost`.
-    * Automatically blocks cross-region fulfillment if `NetOrderMargin < MinimumThreshold` (default 15%), logging the dollar amount to the **Margin Saved** telemetry counter.
+    * Automatically blocks cross-region fulfillment if `NetOrderMargin < MinimumThreshold` (default 15%–35%), logging the dollar amount to the **Margin Saved** telemetry counter.
 
 ### Epic 3: Supply Disruption Saga & "What-If" Simulator
 * **US-3.1:** *As a Supply Planner, I want to run a non-destructive "What-If" delay simulation on an inbound factory shipment to preview impacted orders, SLA breaches, and margin loss before committing.*
   * **Acceptance Criteria:**
-    * `POST /api/simulations/supplier-delay` executes against an isolated read snapshot with **zero side effects** on live database inventory or active reservations.
+    * `POST /api/simulations/what-if` executes against an isolated read snapshot with **zero side effects** on live database inventory or active reservations.
     * Returns count of breached orders, affected revenue, and recommended alternative DC reallocations.
 * **US-3.2:** *As a Regional Logistics Manager, when an actual factory delay event arrives, I want the system to automatically re-peg affected orders to alternate supply or escalate SLA breaches.*
   * **Acceptance Criteria:**

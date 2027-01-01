@@ -62,4 +62,13 @@ public sealed class InboundShipment
         DelayReason = reason;
         return Result.Success(true);
     }
+
+        public InboundShipment Clone() =>
+        new(Id, InventoryPositionId, AsnNumber, SupplierFactoryCode, TransportMode, Quantity, OriginalArrivalDate)
+        {
+            EstimatedArrivalDate = EstimatedArrivalDate,
+            Status = Status,
+            DelayReason = DelayReason
+        };
+
 }

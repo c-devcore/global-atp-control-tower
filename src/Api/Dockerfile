@@ -1,19 +1,16 @@
 # Stage 1: Restore & Build
-FROM https://microsoft.com AS build
+FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
 WORKDIR /src
 
-COPY Directory.Build.props Directory.Packages.props GlobalAtpControlTower.slnx ./
+COPY .editorconfig Directory.Build.props Directory.Packages.props GlobalAtpControlTower.slnx ./
 COPY src/Api/GlobalAtp.Api.csproj src/Api/
 RUN dotnet restore src/Api/GlobalAtp.Api.csproj
 
 COPY src/Api/ src/Api/
-RUN dotnet publish src/Api/GlobalAtp.Api.csproj \
-    -c Release \
-    -o /app/publish \
-    --no-restore
+RUN dotnet publish src/Api/GlobalAtp.Api.csproj     -c Release     -o /app/publish     --no-restore
 
 # Stage 2: Hardened Non-Root Runtime
-FROM https://microsoft.com AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS runtime
 WORKDIR /app
 
 ENV ASPNETCORE_URLS=http://+:8080

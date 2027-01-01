@@ -27,21 +27,33 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 
 builder.Services.AddOpenApi();
 
+var otlpEndpoint = builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
+
 builder.Services.AddOpenTelemetry()
     .ConfigureResource(resource => resource
         .AddService(ControlTowerTelemetry.ServiceName, serviceVersion: ControlTowerTelemetry.ServiceVersion))
-    .WithTracing(tracing => tracing
-        .AddAspNetCoreInstrumentation()
-        .AddHttpClientInstrumentation()
-        .AddSource(ControlTowerTelemetry.ServiceName)
-        .AddSource("MassTransit")
-        .AddOtlpExporter())
-    .WithMetrics(metrics => metrics
-        .AddAspNetCoreInstrumentation()
-        .AddHttpClientInstrumentation()
-        .AddMeter(ControlTowerTelemetry.ServiceName)
-        .AddMeter("MassTransit")
-        .AddOtlpExporter());
+    .WithTracing(tracing =>
+    {
+        tracing
+            .AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddSource(ControlTowerTelemetry.ServiceName)
+            .AddSource("MassTransit");
+
+        if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+            tracing.AddOtlpExporter();
+    })
+    .WithMetrics(metrics =>
+    {
+        metrics
+            .AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddMeter(ControlTowerTelemetry.ServiceName)
+            .AddMeter("MassTransit");
+
+        if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+            metrics.AddOtlpExporter();
+    });
 
 var postgresConn = builder.Configuration.GetConnectionString("Postgres")
     ?? throw new InvalidOperationException("Postgres connection string is missing.");

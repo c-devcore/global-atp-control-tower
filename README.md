@@ -11,7 +11,7 @@ Designed for global retail, footwear/apparel, and electronics enterprises operat
 1. **Multi-Region & Time-Phased Net ATP Engine (`GET /api/atp/{sku}`)**
    - Computes real-time Net ATP across global distribution centers (`DC-MEM-01`, `DC-RTM-01`, `DC-SIN-01`):
      $$\text{Net ATP}(t) = \max\big(0,\; \text{OnHand} + \text{EligibleInTransit}(t - \text{LeadTime}) - \text{SoftReserved} - \text{HardReserved} - \text{SafetyStock}\big)$$
-   - Enforces **Channel Ring-Fencing** (`DTC`, `B2B_WHOLESALE`, `MARKETPLACE`) so flash drops never cannibalize contractual wholesale commitments.
+   - Enforces **Channel Ring-Fencing** (`DTC`, `B2B_WHOLESALE`) so flash drops never cannibalize contractual wholesale commitments.
    - Sub-10ms reads backed by **Redis Distributed Cache** with automatic write-through invalidation.
 
 2. **Zero-Oversell Reservation Engine (`POST /api/reservations`)**
@@ -19,7 +19,7 @@ Designed for global retail, footwear/apparel, and electronics enterprises operat
    - Built-in **Idempotency Endpoint Filter** (`Idempotency-Key` header) guaranteeing safe retries under network timeouts.
 
 3. **Smart Margin-Protected Order Routing (`POST /api/orders/allocate`)**
-   - Evaluates domestic fulfillment first; when domestic stock is insufficient, models **cross-border split fulfillment** factoring inter-regional air-freight surcharges (`$18/unit` NA ↔ EMEA, `$26/unit` APAC ↔ NA).
+   - Evaluates domestic fulfillment first; when domestic stock is insufficient, models **cross-border split fulfillment** factoring inter-regional air-freight surcharges (`$95/unit` cross-border air freight vs. `$8/unit` domestic ground).
    - Automatically **blocks allocations (`422 Unprocessable Entity`)** when net margin drops below the channel's minimum margin threshold (e.g., `35%` for DTC), persisting an immutable **`MarginAuditLog`** of margin saved.
 
 4. **Event-Driven Supply Disruption Saga (`POST /api/shipments/{asnNumber}/delay`)**

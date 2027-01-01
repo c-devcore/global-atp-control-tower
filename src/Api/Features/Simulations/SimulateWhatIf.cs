@@ -101,6 +101,7 @@ public static class SimulateWhatIf
                 .ToList();
 
             // 1. Apply hypothetical inbound shipment delays
+            // 1. Apply hypothetical inbound shipment delays
             if (request.ShipmentDelays is not null)
             {
                 foreach (var shock in request.ShipmentDelays)
@@ -110,7 +111,11 @@ public static class SimulateWhatIf
                         .SelectMany(p => p.InboundShipments)
                         .FirstOrDefault(s => s.AsnNumber == normalizedAsn);
 
-                    shipment?.ApplyDelay(shock.AdditionalDelayDays, "What-If Simulation Shock");
+                    if (shipment is not null)
+                    {
+                        var currentDelayDays = shipment.EstimatedArrivalDate.DayNumber - shipment.OriginalArrivalDate.DayNumber;
+                        shipment.ApplyDelay(currentDelayDays + shock.AdditionalDelayDays, "What-If Simulation Shock");
+                    }
                 }
             }
 

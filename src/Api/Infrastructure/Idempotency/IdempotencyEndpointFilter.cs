@@ -31,7 +31,7 @@ public sealed partial class IdempotencyEndpointFilter(
         var payloadHash = ComputePayloadHash(context);
         var tenantId = httpContext.Request.Headers.TryGetValue("X-Tenant-Id", out var t) && !string.IsNullOrWhiteSpace(t)
             ? t.ToString().Trim()
-            : "global-athletics";
+            : Persistence.DatabaseInitializer.DefaultTenantId;
 
         var idempotencyKey = keyHeader.ToString().Trim();
         var redisKey = $"idem:{tenantId}:{httpContext.Request.Path}:{idempotencyKey}";
@@ -152,6 +152,7 @@ public sealed partial class IdempotencyEndpointFilter(
 
     private static string ComputePayloadHash(EndpointFilterInvocationContext context)
     {
+        var req = context.HttpContext.Request;
         var bodyArg = context.Arguments.FirstOrDefault(arg =>
             arg is not null &&
             arg is not HttpContext &&
@@ -159,10 +160,11 @@ public sealed partial class IdempotencyEndpointFilter(
             arg.GetType().Namespace?.StartsWith("GlobalAtp.Api", StringComparison.Ordinal) == true &&
             !arg.GetType().Name.Contains("Handler", StringComparison.Ordinal));
 
-        var canonical = bodyArg is not null
+        var serializedBody = bodyArg is not null
             ? JsonSerializer.Serialize(bodyArg, JsonOptions)
-            : $"{context.HttpContext.Request.Method}:{context.HttpContext.Request.Path}";
+            : string.Empty;
 
+        var canonical = $"{req.Method}:{req.Path}{req.QueryString}:{serializedBody}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 }

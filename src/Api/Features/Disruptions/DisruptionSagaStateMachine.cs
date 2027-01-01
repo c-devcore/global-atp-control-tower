@@ -114,11 +114,25 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
         var alternatePositions = allSkuPositions.Where(p => p.Id != primaryPosition.Id).ToList();
 
         // 4. Order by Earliest Due Date (RequestedDeliveryDate) so near-term commitments get first claim on supply
+        // 4. Order by Earliest Due Date (RequestedDeliveryDate) so near-term commitments get first claim on supply
         var activeReservations = await db.StockReservations
             .Where(r => r.InventoryPositionId == primaryPosition.Id && r.Status == ReservationStatus.Active)
             .OrderBy(r => r.RequestedDeliveryDate)
             .ThenBy(r => r.CreatedAtUtc)
             .ToListAsync(context.CancellationToken);
+
+        var affectedOrderRefs = activeReservations
+            .Select(r => r.ParentOrderReference)
+            .Distinct()
+            .ToList();
+
+        var maxLegByOrder = affectedOrderRefs.Count == 0
+            ? new Dictionary<string, int>()
+            : await db.StockReservations
+                .Where(r => r.TenantId == primaryPosition.TenantId && affectedOrderRefs.Contains(r.ParentOrderReference))
+                .GroupBy(r => r.ParentOrderReference)
+                .Select(g => new { ParentOrderReference = g.Key, MaxLeg = g.Max(x => x.LegNumber) })
+                .ToDictionaryAsync(x => x.ParentOrderReference, x => x.MaxLeg, context.CancellationToken);
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var reallocatedCount = 0;
@@ -190,9 +204,7 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
                         var firstLegMargin = Math.Round(
                             (firstDc.UnitGrossMarginUsd - firstLeg.UnitShippingCostUsd) * firstLeg.AllocatedQuantity, 2);
 
-                        var maxExistingLeg = activeReservations
-                            .Where(r => r.ParentOrderReference == res.ParentOrderReference)
-                            .Max(r => r.LegNumber);
+                        var currentMaxLeg = maxLegByOrder.GetValueOrDefault(res.ParentOrderReference, res.LegNumber);
 
                         res.ReallocateTo(
                             firstDc.Id,
@@ -207,12 +219,15 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
                             var extraMargin = Math.Round(
                                 (extraDc.UnitGrossMarginUsd - extraLeg.UnitShippingCostUsd) * extraLeg.AllocatedQuantity, 2);
 
+                            var nextLegNumber = ++currentMaxLeg;
+                            maxLegByOrder[res.ParentOrderReference] = nextLegNumber;
+
                             db.StockReservations.Add(new StockReservation(
                                 Guid.NewGuid(),
                                 primaryPosition.TenantId,
                                 extraDc.Id,
                                 res.ParentOrderReference,
-                                legNumber: maxExistingLeg + i,
+                                legNumber: nextLegNumber,
                                 primaryPosition.Sku,
                                 extraDc.Region,
                                 res.Channel,

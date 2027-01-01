@@ -130,19 +130,11 @@ public static class GetGlobalAtp
 
                 foreach (var pos in positions)
                 {
-                    var eligibleInTransit = pos.InboundShipments
-                        .Where(s => s.Status is ShipmentStatus.ConfirmedInTransit or ShipmentStatus.Delayed)
-                        .Where(s => s.EstimatedArrivalDate.AddDays(pos.RegionalLeadTimeDays) <= requestedDeliveryDate)
-                        .Sum(s => s.Quantity);
-
-                    var excludedLateInTransit = pos.InboundShipments
-                        .Where(s => s.Status is ShipmentStatus.ConfirmedInTransit or ShipmentStatus.Delayed)
-                        .Where(s => s.EstimatedArrivalDate.AddDays(pos.RegionalLeadTimeDays) > requestedDeliveryDate)
-                        .Sum(s => s.Quantity);
-
+                    var eligibleInTransit = pos.GetEligibleInTransitQuantity(requestedDeliveryDate, today);
+                    var excludedLateInTransit = pos.GetExcludedLateInTransitQuantity(requestedDeliveryDate, today);
                     var totalNetAtp = pos.CalculateNetAtp(requestedDeliveryDate, today);
                     var channelAtp = pos.CalculateChannelAtp(channel, requestedDeliveryDate, today);
-
+                    
                     breakdowns.Add(new RegionalAtpBreakdown(
                         Region: pos.Region.ToString(),
                         DistributionCenterCode: pos.DistributionCenterCode,

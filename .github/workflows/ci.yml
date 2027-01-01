@@ -1,4 +1,3 @@
-mkdir -p .github/workflows && cat << 'EOF' > .github/workflows/ci.yml
 name: Build, Audit & E2E Integration Tests
 
 on:
@@ -34,4 +33,3 @@ jobs:
 
       - name: Validate Production Docker Image Build
         run: docker build -f src/Api/Dockerfile -t global-atp-control-tower:ci .
-EOF
