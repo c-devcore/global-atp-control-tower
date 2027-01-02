@@ -41,6 +41,22 @@ public static class MarginRoutingEngine
         DateOnly requestedDeliveryDate,
         DateOnly asOfDate)
     {
+                if (regionalPositions.Count == 0)
+        {
+            return new MarginRoutingEvaluation(
+                IsApproved: false,
+                Outcome: RoutingDecisionOutcome.BlockedMarginGuardrail,
+                TotalRevenueUsd: 0m,
+                GrossMarginBeforeShippingUsd: 0m,
+                TotalShippingCostUsd: 0m,
+                NetMarginUsd: 0m,
+                NetMarginPercent: 0m,
+                RequiredMinMarginPercent: 0m,
+                MarginSavedUsd: 0m,
+                Rationale: "No regional inventory positions found for SKU.",
+                Legs: []);
+        }
+        
         // Prioritize domestic DC first, then sort foreign DCs by highest available channel ATP
         var orderedPositions = regionalPositions
             .OrderByDescending(p => p.Region == destinationRegion)

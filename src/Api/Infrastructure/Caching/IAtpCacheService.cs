@@ -8,7 +8,7 @@ public interface IAtpCacheService
     Task<T?> GetAsync<T>(string key, CancellationToken ct = default);
     Task SetAsync<T>(string key, T value, TimeSpan ttl, CancellationToken ct = default);
     Task InvalidateSkuAsync(string tenantId, string sku, CancellationToken ct = default);
-    string BuildAtpKey(string tenantId, string sku, string region, string channel, DateOnly deliveryDate, long version);
+    string BuildAtpKey(string tenantId, string sku, string region, string channel, DateOnly deliveryDate, DateOnly asOfDate, long version);
     Task<long> GetSkuVersionAsync(string tenantId, string sku, CancellationToken ct = default);
 }
 
@@ -51,8 +51,8 @@ public sealed partial class RedisAtpCacheService(
         }
     }
 
-    public string BuildAtpKey(string tenantId, string sku, string region, string channel, DateOnly deliveryDate, long version) =>
-        $"atp:v{version}:{tenantId}:{sku}:{region}:{channel}:{deliveryDate:yyyy-MM-dd}";
+    public string BuildAtpKey(string tenantId, string sku, string region, string channel, DateOnly deliveryDate, DateOnly asOfDate, long version) =>
+        $"atp:v{version}:{tenantId}:{sku}:{region}:{channel}:{deliveryDate:yyyy-MM-dd}:asof-{asOfDate:yyyy-MM-dd}";
 
     public async Task<T?> GetAsync<T>(string key, CancellationToken ct = default)
     {

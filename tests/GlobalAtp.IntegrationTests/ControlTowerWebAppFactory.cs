@@ -6,13 +6,23 @@ using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 using Testcontainers.Redis;
 using Xunit;
+using System.Runtime.CompilerServices;
+using DotNet.Testcontainers.Configurations;
+using DotNet.Testcontainers.Images;
 
 namespace GlobalAtp.IntegrationTests;
 
 public sealed class ControlTowerWebAppFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
+    [ModuleInitializer]
+    internal static void ConfigureTestcontainers()
+    {
+        TestcontainersSettings.ResourceReaperEnabled = false;
+    }
+
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder()
         .WithImage("postgres:17-alpine")
+        .WithImagePullPolicy(PullPolicy.Missing) 
         .WithDatabase("global_atp_test")
         .WithUsername("atp_user")
         .WithPassword("atp_password")
@@ -20,10 +30,12 @@ public sealed class ControlTowerWebAppFactory : WebApplicationFactory<Program>, 
 
     private readonly RedisContainer _redis = new RedisBuilder()
         .WithImage("redis:7-alpine")
+        .WithImagePullPolicy(PullPolicy.Missing)
         .Build();
 
     private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder()
         .WithImage("rabbitmq:4-management-alpine")
+        .WithImagePullPolicy(PullPolicy.Missing)
         .WithUsername("atp_user")
         .WithPassword("atp_password")
         .Build();

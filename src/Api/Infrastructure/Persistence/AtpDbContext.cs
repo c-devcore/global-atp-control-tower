@@ -55,6 +55,8 @@ public sealed class AtpDbContext(DbContextOptions<AtpDbContext> options) : DbCon
             builder.HasKey(x => x.Id);
             builder.Property(x => x.Channel).HasConversion<string>().HasMaxLength(32);
             builder.Property(x => x.MinMarginThresholdPercent).HasPrecision(5, 2);
+            builder.Property(x => x.RowVersion)
+                .IsRowVersion();
             builder.HasIndex(x => new { x.InventoryPositionId, x.Channel }).IsUnique();
         });
 
@@ -67,6 +69,8 @@ public sealed class AtpDbContext(DbContextOptions<AtpDbContext> options) : DbCon
             builder.Property(x => x.TransportMode).HasMaxLength(16).IsRequired();
             builder.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             builder.Property(x => x.DelayReason).HasMaxLength(500);
+            builder.Property(x => x.RowVersion)
+                .IsRowVersion();
             builder.HasIndex(x => x.AsnNumber).IsUnique();
         });
 

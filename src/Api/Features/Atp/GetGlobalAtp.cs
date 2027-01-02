@@ -51,8 +51,9 @@ public static class GetGlobalAtp
         {
             var normalizedSku = sku.Trim().ToUpperInvariant();
             var regionKey = regionFilter?.ToString() ?? "ALL";
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
             var version = await cache.GetSkuVersionAsync(tenantId, normalizedSku, ct);
-            var cacheKey = cache.BuildAtpKey(tenantId, normalizedSku, regionKey, channel.ToString(), requestedDeliveryDate, version);
+            var cacheKey = cache.BuildAtpKey(tenantId, normalizedSku, regionKey, channel.ToString(), requestedDeliveryDate, today, version);
 
             if (version > 0)
             {

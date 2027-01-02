@@ -1060,4 +1060,48 @@ public sealed class ControlTowerEndToEndTests(ControlTowerWebAppFactory factory)
         Assert.Equal(0, apacSim.GetProperty("deltaUnits").GetInt32());
     }
 
+    [Fact]
+    public async Task IdempotencyFilter_DoesNotCache422Failures_AllowingRetryAfterRelease()
+    {
+        var deliveryDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(30))
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        // 1. Request more units than EMEA DTC currently has (fails with 422)
+        var req1 = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "IDEM-422-RETRY-01",
+                sku = "SHOE-VPR-001",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 99999,
+                type = "Hard",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        req1.Headers.Add("Idempotency-Key", "idem-transient-422-key");
+        var res1 = await _client.SendAsync(req1);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, res1.StatusCode);
+
+        // 2. Reusing the same Idempotency-Key must NOT replay a cached 422 header
+        var req2 = new HttpRequestMessage(HttpMethod.Post, "/api/reservations")
+        {
+            Content = JsonContent.Create(new
+            {
+                orderReference = "IDEM-422-RETRY-01",
+                sku = "SHOE-VPR-001",
+                region = "EMEA",
+                channel = "DTC",
+                quantity = 99999,
+                type = "Hard",
+                requestedDeliveryDate = deliveryDate
+            })
+        };
+        req2.Headers.Add("Idempotency-Key", "idem-transient-422-key");
+        var res2 = await _client.SendAsync(req2);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, res2.StatusCode);
+        Assert.False(res2.Headers.Contains("X-Idempotent-Replay"));
+    }
+
 }

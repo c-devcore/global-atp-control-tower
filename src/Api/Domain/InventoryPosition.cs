@@ -120,10 +120,9 @@ public sealed class InventoryPosition
         return Math.Min(totalNetAtp, channelRemaining);
     }
 
-    public Result Reserve(
+    public Result CanReserve(
         SalesChannel channel,
         int quantity,
-        ReservationType type,
         DateOnly requestedDeliveryDate,
         DateOnly asOfDate)
     {
@@ -139,6 +138,20 @@ public sealed class InventoryPosition
                 "Reservation.InsufficientChannelAtp",
                 $"Requested {quantity} units for {channel} in {DistributionCenterCode}, but only {channelAtp} ring-fenced units ({totalNetAtp} net ATP) are available."));
         }
+
+        return Result.Success();
+    }
+
+    public Result Reserve(
+        SalesChannel channel,
+        int quantity,
+        ReservationType type,
+        DateOnly requestedDeliveryDate,
+        DateOnly asOfDate)
+    {
+        var check = CanReserve(channel, quantity, requestedDeliveryDate, asOfDate);
+        if (check.IsFailure)
+            return check;
 
         var rule = _channelAllocations.First(a => a.Channel == channel);
         rule.AddReservation(quantity);

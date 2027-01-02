@@ -27,6 +27,7 @@ public sealed class ChannelAllocation
     public int AllocationPercentage { get; private set; }
     public decimal MinMarginThresholdPercent { get; private set; }
     public int ReservedQuantity { get; private set; }
+    public uint RowVersion { get; private set; }
 
     public void AddReservation(int quantity)
     {

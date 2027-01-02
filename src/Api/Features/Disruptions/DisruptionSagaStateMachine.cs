@@ -181,22 +181,22 @@ public sealed partial class EvaluateDisruptionMitigationActivity(
 
                 if (routingEval.IsApproved)
                 {
-                    var allLegsReserved = true;
-                    foreach (var leg in routingEval.Legs)
+                    // Phase 1: Pure validation across all legs BEFORE mutating any tracked InventoryPosition
+                    var allLegsValid = routingEval.Legs.All(leg =>
                     {
                         var targetDc = alternatePositions.First(p => p.Id == leg.InventoryPositionId);
-                        var legReserve = targetDc.Reserve(
-                            res.Channel, leg.AllocatedQuantity, res.Type, res.RequestedDeliveryDate, today);
+                        return targetDc.CanReserve(res.Channel, leg.AllocatedQuantity, res.RequestedDeliveryDate, today).IsSuccess;
+                    });
 
-                        if (legReserve.IsFailure)
-                        {
-                            allLegsReserved = false;
-                            break;
-                        }
-                    }
-
-                    if (allLegsReserved)
+                    if (allLegsValid)
                     {
+                        // Phase 2: Commit reservations atomically now that all legs are verified
+                        foreach (var leg in routingEval.Legs)
+                        {
+                            var targetDc = alternatePositions.First(p => p.Id == leg.InventoryPositionId);
+                            targetDc.Reserve(res.Channel, leg.AllocatedQuantity, res.Type, res.RequestedDeliveryDate, today);
+                        }
+
                         primaryPosition.ReleaseReservation(res.Channel, res.Type, res.Quantity);
 
                         var firstLeg = routingEval.Legs[0];

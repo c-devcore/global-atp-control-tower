@@ -107,7 +107,7 @@ public sealed partial class IdempotencyEndpointFilter(
             if (result is IStatusCodeHttpResult statusResult && result is IValueHttpResult valueResult)
             {
                 var statusCode = statusResult.StatusCode ?? StatusCodes.Status200OK;
-                if (statusCode is >= 200 and < 500 and not StatusCodes.Status409Conflict)
+                if (statusCode is >= 200 and < 300)
                 {
                     var body = JsonSerializer.Serialize(valueResult.Value, JsonOptions);
                     var record = JsonSerializer.Serialize(new CachedHttpResponse(statusCode, body, payloadHash), JsonOptions);

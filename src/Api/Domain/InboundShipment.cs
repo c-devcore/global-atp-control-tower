@@ -36,6 +36,7 @@ public sealed class InboundShipment
     public DateOnly EstimatedArrivalDate { get; private set; }
     public ShipmentStatus Status { get; private set; }
     public string? DelayReason { get; private set; }
+    public uint RowVersion { get; private set; }
 
     /// <summary>
     /// Applies a total delay offset from OriginalArrivalDate monotonically.

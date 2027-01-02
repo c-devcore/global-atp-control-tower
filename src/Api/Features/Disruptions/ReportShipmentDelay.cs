@@ -1,3 +1,4 @@
+using GlobalAtp.Api.Infrastructure.Observability;
 using GlobalAtp.Api.Common;
 using GlobalAtp.Api.Infrastructure.Caching;
 using GlobalAtp.Api.Infrastructure.Idempotency;
@@ -103,7 +104,16 @@ public static class ReportShipmentDelay
                     Reason: request.Reason,
                     OccurredAtUtc: DateTimeOffset.UtcNow), ct);
 
-                await db.SaveChangesAsync(ct);
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    ControlTowerTelemetry.RecordConcurrencyConflict("ReportShipmentDelay", "OptimisticConcurrency");
+                    return Result.Failure<ReportDelayAcceptedResponse>(
+                        new Error("Disruption.OptimisticConcurrencyConflict", "Shipment state changed concurrently; please retry."));
+                }
 
                 // 4. Immediately invalidate Redis ATP cache so phantom in-transit units vanish synchronously
                 await cache.InvalidateSkuAsync(tenantId, targetMeta.Sku, ct);
@@ -141,7 +151,7 @@ public static class ReportShipmentDelay
 
             return result.Error.Code switch
             {
-                "Disruption.ContentionTimeout" =>
+                "Disruption.ContentionTimeout" or "Disruption.OptimisticConcurrencyConflict" =>
                     Results.Conflict(new { result.Error.Code, result.Error.Message }),
                 "Shipment.InvalidStateForDelay" =>
                     Results.UnprocessableEntity(new { result.Error.Code, result.Error.Message }),
